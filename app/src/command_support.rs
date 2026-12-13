@@ -5,7 +5,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_autostart::ManagerExt as _;
 
 use crate::dto::{self, EngineStatus, PadInfo, Playback, TalkState};
 use crate::runtime::AppState;
@@ -148,18 +147,13 @@ pub fn apply_live_settings(
 
 /// Applies autostart changes.
 pub fn apply_autostart(
-    app: &AppHandle,
     previous: &settings::Settings,
     next: &settings::Settings,
 ) -> Result<(), String> {
     if previous.start_with_windows == next.start_with_windows {
         return Ok(());
     }
-    if next.start_with_windows {
-        app.autolaunch().enable().map_err(string_error)
-    } else {
-        app.autolaunch().disable().map_err(string_error)
-    }
+    ringpad_windows::startup::set_start_with_windows(next.start_with_windows).map_err(string_error)
 }
 
 /// Returns whether settings require an audio restart.

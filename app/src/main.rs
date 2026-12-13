@@ -32,10 +32,6 @@ fn main() {
             tray::open_main_window(app);
         }))
         .plugin(logging::plugin())
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--minimized"]),
-        ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(setup)
@@ -99,6 +95,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     talk::release_crash_marker(&paths.data_dir);
     let settings = settings::load(&paths.settings_json)?;
     let pads = pads_store::PadsStore::load(&paths.pads_json)?;
+    repair_startup_entry(&settings);
     let start_minimized = settings.start_minimized || launched_minimized();
     let state = AppState::new(paths, settings, pads);
     let status = {
@@ -146,7 +143,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn launched_minimized() -> bool {
-    std::env::args().any(|arg| arg == "--minimized")
+    std::env::args().any(|arg| arg == ringpad_windows::startup::MINIMIZED_ARG)
+}
+
+/// Keeps "Start with Windows" working after an upgrade. Development builds leave it alone, so
+/// they never end up as the copy Windows starts.
+fn repair_startup_entry(settings: &settings::Settings) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    match ringpad_windows::startup::repair_start_with_windows(settings.start_with_windows) {
+        Ok(true) => log::info!("repaired the \"Start with Windows\" entry"),
+        Ok(false) => {}
+        Err(error) => log::warn!("the \"Start with Windows\" entry was not checked: {error}"),
+    }
 }
 
 fn start_retention_thread(app: tauri::AppHandle) {

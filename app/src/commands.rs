@@ -140,7 +140,7 @@ pub async fn update_settings(
     if let Some(talk) = state.talk.lock().map_err(lock_error)?.apply_settings(&next) {
         emit_talk(&app, state.inner(), talk);
     }
-    apply_autostart(&app, &previous, &next)?;
+    apply_autostart(&previous, &next)?;
     if needs_audio_restart(&previous, &next) {
         let pads = state.pads_store.lock().map_err(lock_error)?.clone();
         let status = state.runtime.start_audio(&next, &state.paths, &pads);
