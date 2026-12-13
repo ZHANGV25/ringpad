@@ -1,5 +1,6 @@
 import { useEffect, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { keyLabel } from '../keys'
+import { useModalFocus } from './useModalFocus'
 
 interface IconButtonProps {
   label: string
@@ -151,8 +152,9 @@ interface SheetProps {
   children: ReactNode
 }
 
-/** A panel that slides over the bottom of the window; Escape or a click outside closes it. */
+/** A panel that slides over the bottom of the window and holds focus; Escape or a click outside closes it. */
 export function Sheet({ title, onClose, children }: SheetProps) {
+  const panel = useModalFocus<HTMLElement>()
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
@@ -164,7 +166,7 @@ export function Sheet({ title, onClose, children }: SheetProps) {
     <>
       {/* For the mouse only: it covers the window, so its focus ring would sit off screen. Escape closes from the keyboard. */}
       <button type="button" className="sheet-backdrop" aria-label="Close" tabIndex={-1} onClick={onClose} />
-      <section className="sheet" role="dialog" aria-label={title}>
+      <section ref={panel} className="sheet" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
         <div className="sheet-head">
           <span className="title">{title}</span>
         </div>

@@ -1,3 +1,4 @@
+import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { clipWithButton, fillPads, mainWindow, openMainWindow, openPadSheet, padKey } from './app'
 import { engineSettings } from './fake'
@@ -14,6 +15,74 @@ test.describe('every control can be reached with Tab and shows a focus ring', ()
       expect(hidden, 'focus rings that do not show').toEqual([])
     })
   }
+})
+
+/** Every sheet: how to open it with the keyboard alone, and where focus starts and returns. */
+const SHEETS = [
+  {
+    name: 'Pad 1',
+    open: async (page: Page): Promise<Locator> => {
+      await openMainWindow(page)
+      await fillPads(page, 1)
+      const opener = mainWindow(page).pads.getByRole('button', { name: 'Pad 1 options' })
+      await opener.focus()
+      await page.keyboard.press('Enter')
+      return opener
+    },
+    first: (sheet: Locator) => sheet.getByRole('textbox', { name: 'Name' }),
+    last: (sheet: Locator) => sheet.getByRole('button', { name: 'Done' }),
+  },
+  {
+    name: 'Save clip to a pad',
+    open: async (page: Page): Promise<Locator> => {
+      await openMainWindow(page)
+      await clipWithButton(page)
+      const opener = mainWindow(page).save
+      await opener.focus()
+      await page.keyboard.press('Enter')
+      return opener
+    },
+    first: (sheet: Locator) => sheet.getByRole('button').first(),
+    last: (sheet: Locator) => sheet.getByRole('button').last(),
+  },
+] as const
+
+test.describe('keyboard focus stays in a sheet', () => {
+  for (const { name, open, first, last } of SHEETS) {
+    test(name, async ({ page }) => {
+      const opener = await open(page)
+      const sheet = page.getByRole('dialog', { name })
+      await expect(first(sheet)).toBeFocused()
+
+      await page.keyboard.press('Shift+Tab')
+      await expect(last(sheet)).toBeFocused()
+      await page.keyboard.press('Tab')
+      await expect(first(sheet)).toBeFocused()
+
+      const controls = await sheet.locator('button:enabled, input:enabled').count()
+      for (let press = 0; press < controls * 2; press += 1) {
+        await page.keyboard.press('Tab')
+        await expect(sheet.locator(':focus')).toHaveCount(1)
+      }
+
+      await page.keyboard.press('Escape')
+      await expect(sheet).toHaveCount(0)
+      await expect(opener).toBeFocused()
+    })
+  }
+
+  test('a pad can be cleared from the keyboard, and focus stays on that pad', async ({ page }) => {
+    await SHEETS[0].open(page)
+    const sheet = page.getByRole('dialog', { name: 'Pad 1' })
+    await sheet.getByRole('button', { name: 'Clear pad' }).focus()
+    await page.keyboard.press('Enter')
+    // The button that had focus is replaced by the question; Tab carries on from there.
+    await page.keyboard.press('Tab')
+    await expect(sheet.getByRole('button', { name: 'Clear', exact: true })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(sheet).toHaveCount(0)
+    await expect(mainWindow(page).pads.getByRole('button', { name: 'Save the clip to pad 1' })).toBeFocused()
+  })
 })
 
 test.describe('keyboard', () => {
