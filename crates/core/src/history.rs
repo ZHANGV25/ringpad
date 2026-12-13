@@ -115,6 +115,18 @@ impl History {
         self.ring[slot].store(sample.to_bits(), Ordering::Relaxed);
     }
 
+    /// Scales the newest `n` retained samples in place, from the single audio writer.
+    ///
+    /// A reader copying them at the same moment may get some of them unscaled.
+    pub(crate) fn scale_newest(&self, n: usize, factor: f32) {
+        let end = self.write_start();
+        for index in end - n.min(end).min(self.capacity)..end {
+            let slot = &self.ring[index % self.ring.len()];
+            let sample = f32::from_bits(slot.load(Ordering::Relaxed));
+            slot.store((sample * factor).to_bits(), Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn publish_write(&self, total: usize) {
         self.written.store(total, Ordering::Release);
     }
@@ -123,6 +135,17 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_newest_stops_at_the_recorded_samples() {
+        let history = History::new(4);
+        history.push(&[1.0, 2.0, 3.0]);
+        history.scale_newest(2, 0.5);
+        assert_eq!(history.last(4), vec![1.0, 1.0, 1.5]);
+        history.scale_newest(100, 2.0);
+        assert_eq!(history.last(4), vec![2.0, 2.0, 3.0]);
+        History::new(4).scale_newest(2, 0.5);
+    }
 
     #[test]
     fn copy_window_wraps_across_ring_end() {

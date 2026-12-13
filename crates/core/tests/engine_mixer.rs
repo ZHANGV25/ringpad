@@ -374,6 +374,36 @@ fn source_gain_undoes_the_windows_volume_in_the_history_and_meter() {
     assert_all_approx(&play_headphones(&mut engine, 3), 0.1, 1e-6);
 }
 
+/// Plays a steady sound while the Windows volume jumps, with the sound and the reading 30 ms apart
+/// in either direction, and returns the recording with the change at 0.5 s.
+fn record_over_a_volume_change(from: f32, to: f32, sound_first: bool) -> Vec<f32> {
+    const LEVEL: f32 = 0.2;
+    let (mut engine, handle) = engine_pair(false, false, false, true);
+    for block in 0..100 {
+        let (sound_at, reading_at) = if sound_first { (50, 53) } else { (53, 50) };
+        let volume = |at| if block < at { from } else { to };
+        engine.set_time_seconds(block as f64 * 0.01);
+        engine.set_source_gain(1.0 / volume(reading_at));
+        engine.on_source(&vec![LEVEL * volume(sound_at); BLOCK]);
+    }
+    handle.history().last(100 * BLOCK)
+}
+
+#[test]
+fn a_volume_change_never_records_a_burst() {
+    for (from, to) in [(0.1, 1.0), (1.0, 0.1), (0.4, 0.5), (0.5, 0.4)] {
+        for sound_first in [true, false] {
+            let recorded = record_over_a_volume_change(from, to, sound_first);
+            let case = format!("{from} to {to}, sound first: {sound_first}");
+            let loudest = recorded.iter().copied().fold(0.0, f32::max);
+            assert!(loudest < 0.2001, "{case}: burst of {loudest}");
+            // Away from the change the sound is back at its own level.
+            assert_all_approx(&recorded[..40 * BLOCK], 0.2, 1e-4);
+            assert_all_approx(&recorded[62 * BLOCK..], 0.2, 1e-4);
+        }
+    }
+}
+
 #[test]
 fn source_gain_past_full_scale_keeps_the_shape_of_the_sound() {
     // Clipping here would distort the clip for good; levelling a clip brings it back down.

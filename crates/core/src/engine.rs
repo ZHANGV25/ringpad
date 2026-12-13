@@ -12,6 +12,7 @@ pub use crate::engine_control::{EngineCommandError, EngineConfig, EngineHandle, 
 use crate::fifo::SampleFifo;
 use crate::gate::EchoGate;
 use crate::player::ClipPlayer;
+use crate::source_gain::{SourceGain, SETTLE_SECONDS};
 
 /// Default rolling history length in seconds.
 pub const HISTORY_SECONDS: f32 = 30.0;
@@ -51,7 +52,7 @@ pub struct Engine {
     player: ClipPlayer,
     preview: Option<ClipPlayer>,
     source_resampler: StreamingResampler,
-    source_gain: f32,
+    source_gain: SourceGain,
     mic_resampler: Option<StreamingResampler>,
     headphones_resampler: StreamingResampler,
     mic_fifo: Option<SampleFifo>,
@@ -96,7 +97,7 @@ impl Engine {
             player: ClipPlayer::new(),
             preview: config.monitoring.then(ClipPlayer::new),
             source_resampler: StreamingResampler::new(source_rate, rate),
-            source_gain: 1.0,
+            source_gain: SourceGain::default(),
             mic_resampler: config
                 .mic_rate
                 .map(|mic_rate| StreamingResampler::new(mic_rate.max(1), rate)),
@@ -145,8 +146,12 @@ impl Engine {
     ///
     /// It applies to the history and the source meter, so clips come out the same at any volume.
     /// The result is not limited to full scale, because clips are levelled when they are taken.
+    /// Right after the volume changes the lower gain is used, so a change never records a burst.
     pub fn set_source_gain(&mut self, gain: f32) {
-        self.source_gain = gain;
+        if let Some(factor) = self.source_gain.set(gain, self.now_seconds) {
+            let newest = (SETTLE_SECONDS * f64::from(self.rate)).round() as usize;
+            self.shared.history.scale_newest(newest, factor);
+        }
     }
 
     /// Feeds source-capture mono samples.
@@ -154,7 +159,7 @@ impl Engine {
     /// This callback path does not block, allocate, lock, or free clip memory.
     pub fn on_source(&mut self, samples: &[f32]) {
         self.drain_commands();
-        let gain = self.source_gain;
+        let gain = self.source_gain.current();
         self.shared.source_peak.store(peak(samples) * gain);
         let gate_open = self
             .gate
