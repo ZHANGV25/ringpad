@@ -99,6 +99,6 @@ Pressing the game's talk key. For games whose voice chat is push-to-talk only (V
 - If the user releases a game talk key with their own hand while Ringpad wants it held, Ringpad presses it again. If the user is already holding it, Ringpad does not press it again.
 - Ringpad's hotkey listener ignores the synthetic presses Ringpad itself sends.
 - On quit Ringpad releases every key it holds. If it crashed while holding keys, it releases them at the next start.
-- When the foreground app runs as administrator and Ringpad does not, Windows drops the presses. Ringpad then sets `blocked` to a sentence naming the exe and suggesting running Ringpad as administrator.
+- When the foreground app runs as administrator and Ringpad does not, Windows drops the presses. Ringpad then sets `blocked` to a sentence naming the exe and suggesting running Ringpad as administrator, and notes it in the log file. A key it was already holding is released once another app is in front.
 
 `hotkeys.talk` may equal a game talk key (toggle on `v` works). It must not equal another Ringpad hotkey or a pad hotkey. `gameTalkKeys` must not contain a Ringpad hotkey other than `hotkeys.talk`.
