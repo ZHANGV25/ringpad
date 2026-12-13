@@ -84,6 +84,10 @@ it doesn't, you have no clip yet: press F8 first.
 **I hear nothing at all.** Windows may be playing all sound into the cable. Settings > Mic warns
 about this. Set your Windows sound output back to your headphones.
 
+**"Nothing heard" while someone is talking.** Ringpad can't record an output that Windows has muted
+or turned almost all the way down. Turn the Windows volume up to 10% or more; above that, it makes
+no difference to how loud your clips are.
+
 **Teammates don't hear me any more.** Turn on **Send my voice too** in Settings > Mic, and check
 the mic under it.
 

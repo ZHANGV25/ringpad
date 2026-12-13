@@ -5,8 +5,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     use ringpad_windows::devices::{
         list_devices, matching_capture_side, pick_headphones, pick_mic, pick_virtual_output,
+        DeviceDirection,
     };
     use ringpad_windows::hotkeys::HotkeyListener;
+    use ringpad_windows::output_volume::follow_output;
     use ringpad_windows::sessions::list_audio_apps;
 
     // Letters, digits and space are hidden unless `--all-keys` is passed, so a log taken during
@@ -25,6 +27,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "{:?} default={} {:?}: {} ({})",
             device.direction, device.is_default, device.virtual_cable, device.name, device.id
         );
+        if device.direction == DeviceDirection::Output {
+            match follow_output(device.id.clone()) {
+                Ok(volume) => println!(
+                    "  recorded at {:.2}x to undo the Windows volume",
+                    volume.gain()
+                ),
+                Err(error) => println!("  volume unknown: {error}"),
+            }
+        }
     }
     match pick_virtual_output(&devices, None) {
         Ok(device) => {

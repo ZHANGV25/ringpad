@@ -1,4 +1,5 @@
 use super::*;
+use crate::output_volume::{follow_output, VolumeFollower};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -92,6 +93,8 @@ fn audio_thread(
         }
         engine.set_time_seconds(started.elapsed().as_secs_f64());
         if let Some(source) = streams.source.as_ref() {
+            let undo_volume = streams.source_volume.as_ref();
+            engine.set_source_gain(undo_volume.map_or(1.0, VolumeFollower::gain));
             if let Err(error) = drain_capture(
                 &source.capture,
                 &mut source_bytes,
@@ -141,6 +144,8 @@ struct Streams {
     source: Option<CaptureStream>,
     /// The process an app source records.
     source_pid: Option<u32>,
+    /// Follows the recorded output's Windows volume, so quiet settings still record well.
+    source_volume: Option<VolumeFollower>,
     mic: Option<CaptureStream>,
     virtual_mic: RenderStream,
     headphones: Option<RenderStream>,
@@ -160,7 +165,11 @@ struct RenderStream {
 
 fn open_streams(config: &ServiceConfig) -> Result<Streams, crate::BackendError> {
     let _ = wasapi::initialize_mta();
-    let (source, source_pid) = open_source(&config.source)?;
+    let OpenedSource {
+        stream: source,
+        pid: source_pid,
+        volume: source_volume,
+    } = open_source(&config.source)?;
     let mic = config
         .mic_id
         .as_deref()
@@ -175,25 +184,31 @@ fn open_streams(config: &ServiceConfig) -> Result<Streams, crate::BackendError> 
     Ok(Streams {
         source,
         source_pid,
+        source_volume,
         mic,
         virtual_mic,
         headphones,
     })
 }
 
-/// Opens the recorded source and, for an app, returns the process it records.
-type OpenedSource = (Option<CaptureStream>, Option<u32>);
+/// The recorded source: the process for an app, or the volume to undo for an output.
+#[derive(Default)]
+struct OpenedSource {
+    stream: Option<CaptureStream>,
+    pid: Option<u32>,
+    volume: Option<VolumeFollower>,
+}
 
 fn open_source(source: &SourceSpec) -> Result<OpenedSource, crate::BackendError> {
     match source {
-        SourceSpec::Nothing => Ok((None, None)),
+        SourceSpec::Nothing => Ok(OpenedSource::default()),
         SourceSpec::DefaultOutputLoopback => {
             let enumerator =
                 wasapi::DeviceEnumerator::new().map_err(crate::BackendError::from_wasapi)?;
             let device = enumerator
                 .get_default_device(&wasapi::Direction::Render)
                 .map_err(crate::BackendError::from_wasapi)?;
-            open_loopback_device(device).map(|stream| (Some(stream), None))
+            open_loopback_device(&device)
         }
         SourceSpec::DeviceLoopback(id) => {
             let enumerator =
@@ -201,13 +216,18 @@ fn open_source(source: &SourceSpec) -> Result<OpenedSource, crate::BackendError>
             let device = enumerator
                 .get_device(id)
                 .map_err(|_| crate::BackendError::DeviceNotFound(id.clone()))?;
-            open_loopback_device(device).map(|stream| (Some(stream), None))
+            open_loopback_device(&device)
         }
         SourceSpec::App(exe) => {
             let pid = crate::sessions::resolve_app_pid(exe)?;
             let client = wasapi::AudioClient::new_application_loopback_client(pid, true)
                 .map_err(crate::BackendError::from_wasapi)?;
-            initialize_capture_client(client).map(|stream| (Some(stream), Some(pid)))
+            // Windows hands over one app's sound before the output's volume.
+            Ok(OpenedSource {
+                stream: Some(initialize_capture_client(client)?),
+                pid: Some(pid),
+                volume: None,
+            })
         }
     }
 }
@@ -223,11 +243,21 @@ fn open_capture_device(id: &str) -> Result<CaptureStream, crate::BackendError> {
     initialize_capture_client(client)
 }
 
-fn open_loopback_device(device: wasapi::Device) -> Result<CaptureStream, crate::BackendError> {
+fn open_loopback_device(device: &wasapi::Device) -> Result<OpenedSource, crate::BackendError> {
     let client = device
         .get_iaudioclient()
         .map_err(crate::BackendError::from_wasapi)?;
-    initialize_capture_client(client)
+    let volume = device
+        .get_id()
+        .map_err(crate::BackendError::from_wasapi)
+        .and_then(follow_output)
+        .inspect_err(|error| log::warn!("recording follows the Windows volume: {error}"))
+        .ok();
+    Ok(OpenedSource {
+        stream: Some(initialize_capture_client(client)?),
+        pid: None,
+        volume,
+    })
 }
 
 fn initialize_capture_client(

@@ -8,6 +8,7 @@ pub mod devices;
 pub mod elevate;
 pub mod hotkeys;
 pub mod mixdown;
+pub mod output_volume;
 pub mod service;
 pub mod sessions;
 pub mod talk_keys;

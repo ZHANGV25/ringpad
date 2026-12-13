@@ -51,6 +51,7 @@ pub struct Engine {
     player: ClipPlayer,
     preview: Option<ClipPlayer>,
     source_resampler: StreamingResampler,
+    source_gain: f32,
     mic_resampler: Option<StreamingResampler>,
     headphones_resampler: StreamingResampler,
     mic_fifo: Option<SampleFifo>,
@@ -95,6 +96,7 @@ impl Engine {
             player: ClipPlayer::new(),
             preview: config.monitoring.then(ClipPlayer::new),
             source_resampler: StreamingResampler::new(source_rate, rate),
+            source_gain: 1.0,
             mic_resampler: config
                 .mic_rate
                 .map(|mic_rate| StreamingResampler::new(mic_rate.max(1), rate)),
@@ -139,12 +141,21 @@ impl Engine {
         self.now_seconds = now_seconds;
     }
 
+    /// Sets the gain that undoes the recorded output's Windows volume (1.0 changes nothing).
+    ///
+    /// It applies to the history and the source meter, so clips come out the same at any volume.
+    /// The result is not limited to full scale, because clips are levelled when they are taken.
+    pub fn set_source_gain(&mut self, gain: f32) {
+        self.source_gain = gain;
+    }
+
     /// Feeds source-capture mono samples.
     ///
     /// This callback path does not block, allocate, lock, or free clip memory.
     pub fn on_source(&mut self, samples: &[f32]) {
         self.drain_commands();
-        self.shared.source_peak.store(peak(samples));
+        let gain = self.source_gain;
+        self.shared.source_peak.store(peak(samples) * gain);
         let gate_open = self
             .gate
             .as_ref()
@@ -155,11 +166,12 @@ impl Engine {
         let mut history_written = 0;
         let voice_fifo = &mut self.voice_fifo;
         self.source_resampler.process_with(samples, |sample| {
+            // The relay keeps the volume the user gave that output.
             if let Some(fifo) = voice_fifo.as_mut() {
                 fifo.push(&[sample]);
             }
             if gate_open {
-                history.write_sample_at(history_start + history_written, sample);
+                history.write_sample_at(history_start + history_written, sample * gain);
                 history_written += 1;
             }
         });

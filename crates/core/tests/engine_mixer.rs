@@ -362,3 +362,23 @@ fn playing_a_clip_once_leaves_the_loaded_clip_for_replay() {
     handle.replay_send_clip().expect("replay");
     assert_all_approx(&play_virtual(&mut engine, 1), 0.6, 1e-6);
 }
+
+#[test]
+fn source_gain_undoes_the_windows_volume_in_the_history_and_meter() {
+    let (mut engine, handle) = engine_pair(false, true, false, true);
+    engine.set_source_gain(4.0);
+    feed_source(&mut engine, 0.1, 10);
+    assert_all_approx(&handle.history().last(10 * BLOCK), 0.4, 1e-6);
+    assert_approx(handle.meters().source, 0.4, 1e-6);
+    // Relayed voices still follow the volume the user set on that output.
+    assert_all_approx(&play_headphones(&mut engine, 3), 0.1, 1e-6);
+}
+
+#[test]
+fn source_gain_past_full_scale_keeps_the_shape_of_the_sound() {
+    // Clipping here would distort the clip for good; levelling a clip brings it back down.
+    let (mut engine, handle) = engine_pair(false, false, false, true);
+    engine.set_source_gain(10.0);
+    engine.on_source(&[0.5, -0.25]);
+    assert_eq!(handle.history().last(2), vec![5.0, -2.5]);
+}
