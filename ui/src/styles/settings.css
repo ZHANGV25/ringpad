@@ -157,11 +157,12 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /* A pad is named after its sound file, which may have no spaces to break at. */
+  overflow-wrap: anywhere;
 }
 
 .hotkey-name .hint {
   font-size: 11.5px;
-  overflow-wrap: anywhere;
 }
 
 .hotkey-actions {

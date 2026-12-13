@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures'
 import { fillPads, mainWindow, openMainWindow, padKey } from './app'
-import { capturingKeys, enginePads, engineSettings, pressKey } from './fake'
+import { capturingKeys, enginePads, engineSettings, pressKey, setNextPickedFile } from './fake'
 import { hotkeyRow, rebind } from './hotkeys'
 import { goToSettingsTab, openSettingsTab } from './screens'
 import type { Hotkeys } from '../src/engine/types'
@@ -96,6 +96,16 @@ test.describe('settings: Keys', () => {
     await page.getByRole('button', { name: 'Back' }).click()
     await pressKey(page, 'f5')
     await expect(padKey(page, 0)).toHaveClass(/\bplaying\b/)
+  })
+
+  test('a long pad name with no spaces wraps instead of running over its key and buttons', async ({ page }) => {
+    await openMainWindow(page)
+    await setNextPickedFile(page, 'C:/Sounds/my_favourite_discord_reaction_sound_final_v2.mp3')
+    await mainWindow(page).pads.getByRole('button', { name: 'Add a sound to pad 1' }).click()
+    await goToSettingsTab(page, 'Keys')
+    const name = page.locator('.hotkey-name', { hasText: 'my_favourite' })
+    await expect(name).toBeVisible()
+    expect(await name.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0)
   })
 
   test('taking another pad’s key clears it from that pad', async ({ page }) => {

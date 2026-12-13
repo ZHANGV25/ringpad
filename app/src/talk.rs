@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ringpad_core::talk::{Talk, TalkConfig};
-use ringpad_windows::{KeyOutput, TalkKeyError};
+use ringpad_windows::KeyOutput;
 
 use crate::dto::TalkState;
 use crate::settings::Settings;
@@ -65,7 +65,7 @@ impl TalkController {
     pub fn stop(&mut self) -> Option<TalkState> {
         self.talk.stop();
         self.output.release_all();
-        self.blocked = None;
+        self.set_blocked(None);
         self.write_marker();
         self.changed()
     }
@@ -90,11 +90,12 @@ impl TalkController {
 
     /// Starts a two-second test hold.
     pub fn start_test(&mut self, now: f64) -> Result<Option<TalkState>, String> {
+        if let Err(error) = self.output.hold(&self.game_keys) {
+            self.log_blocked(&error.to_string());
+            return Err(error.to_string());
+        }
         self.test_until = Some(now + 2.0);
-        self.output
-            .hold(&self.game_keys)
-            .map_err(|error| error.to_string())?;
-        self.blocked = None;
+        self.set_blocked(None);
         self.write_marker();
         Ok(self.changed())
     }
@@ -137,17 +138,34 @@ impl TalkController {
 
     fn sync(&mut self, now: f64, sending: bool, keys_allowed: bool) -> Option<TalkState> {
         if self.talk.want_keys(now, sending, keys_allowed) {
-            match self.output.hold(&self.game_keys) {
-                Ok(()) => self.blocked = None,
-                Err(TalkKeyError::Blocked(message)) => self.blocked = Some(message),
-                Err(error) => self.blocked = Some(error.to_string()),
-            }
+            let held = self.output.hold(&self.game_keys);
+            self.set_blocked(held.err().map(|error| error.to_string()));
         } else {
             self.output.release_all();
-            self.blocked = None;
+            self.set_blocked(None);
         }
         self.write_marker();
         self.changed()
+    }
+
+    /// Sets or clears `blocked`, and logs each change so a bug report shows when it happened.
+    fn set_blocked(&mut self, blocked: Option<String>) {
+        if blocked == self.blocked {
+            return;
+        }
+        match &blocked {
+            Some(reason) => self.log_blocked(reason),
+            None => log::info!("talk key {} no longer blocked", self.game_keys.join(" + ")),
+        }
+        self.blocked = blocked;
+    }
+
+    /// Names the talk key from the settings and the app in front, never a key that was typed.
+    fn log_blocked(&self, reason: &str) {
+        let keys = self.game_keys.join(" + ");
+        let app = ringpad_windows::talk_keys::foreground_exe();
+        let app = app.as_deref().unwrap_or("an unknown app");
+        log::warn!("talk key {keys} blocked, with {app} in front: {reason}");
     }
 
     fn keys_allowed(&self) -> bool {
@@ -219,7 +237,45 @@ fn marker_path(data_dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::settings::{MicModeSetting, PressTalkKeysSetting};
+    use ringpad_windows::TalkKeyError;
     use std::sync::{Arc, Mutex};
+
+    /// Collects what the current test logs. Each test runs on a thread of its own.
+    mod logged {
+        use std::cell::RefCell;
+        use std::sync::Once;
+
+        thread_local!(static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+        static LOGGER: Logger = Logger;
+        static SET: Once = Once::new();
+
+        struct Logger;
+
+        impl log::Log for Logger {
+            fn enabled(&self, _metadata: &log::Metadata<'_>) -> bool {
+                true
+            }
+
+            fn log(&self, record: &log::Record<'_>) {
+                let line = format!("{} {}", record.level(), record.args());
+                LINES.with_borrow_mut(|lines| lines.push(line));
+            }
+
+            fn flush(&self) {}
+        }
+
+        pub fn start() {
+            SET.call_once(|| {
+                log::set_logger(&LOGGER).expect("one logger");
+                log::set_max_level(log::LevelFilter::Info);
+            });
+            LINES.with_borrow_mut(Vec::clear);
+        }
+
+        pub fn lines() -> Vec<String> {
+            LINES.with_borrow(Clone::clone)
+        }
+    }
 
     #[derive(Default)]
     struct FakeState {
@@ -341,6 +397,45 @@ mod tests {
         );
         fake.lock().expect("fake").fail = None;
         assert_eq!(talk.tick(1.01, false).expect("clear").blocked, None);
+    }
+
+    #[test]
+    fn a_blocked_key_is_logged_once_and_again_when_it_clears() {
+        let (mut talk, fake, _dir) = controller(settings());
+        logged::start();
+        fake.lock().expect("fake").fail = Some("Windows said no".to_string());
+        talk.before_clip(1.0);
+        talk.tick(1.03, false);
+        talk.tick(1.06, false);
+        let lines = logged::lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("WARN talk key v blocked, with "),
+            "{lines:?}"
+        );
+        assert!(
+            lines[0].ends_with(" in front: Windows said no"),
+            "{lines:?}"
+        );
+
+        fake.lock().expect("fake").fail = None;
+        talk.tick(1.09, false);
+        talk.tick(1.12, false);
+        assert_eq!(logged::lines()[1..], ["INFO talk key v no longer blocked"]);
+    }
+
+    #[test]
+    fn a_blocked_test_press_is_logged_and_does_not_hold_up_the_next_clip() {
+        let (mut talk, fake, _dir) = controller(settings());
+        logged::start();
+        fake.lock().expect("fake").fail = Some("Windows said no".to_string());
+        assert_eq!(talk.start_test(1.0), Err("Windows said no".to_string()));
+        let lines = logged::lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("WARN talk key v blocked"), "{lines:?}");
+
+        fake.lock().expect("fake").fail = None;
+        assert_eq!(talk.tick(1.1, true).expect("hold").holding, vec!["v"]);
     }
 
     #[test]

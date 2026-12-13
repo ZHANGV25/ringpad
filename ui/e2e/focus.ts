@@ -20,7 +20,7 @@ interface Tabbable {
 
 /**
  * Presses Tab until every tabbable control on the page has had focus, checking the focus ring each
- * time. Tabbable means enabled, shown, and in the tab order: a tab group's unselected tabs are
+ * time. An open sheet covers the page and holds focus, so then only its controls count. Tabbable means enabled, shown, and in the tab order: a tab group's unselected tabs are
  * reached with the arrow keys instead, and a closed <details> hides its controls.
  */
 export async function walkWithTab(page: Page): Promise<TabWalk> {
@@ -48,7 +48,8 @@ async function markTabbable(page: Page): Promise<Tabbable[]> {
       `${element.tagName.toLowerCase()} "${element.getAttribute('aria-label') ?? element.textContent?.trim().replace(/\s+/g, ' ') ?? ''}"`
     // checkVisibility also hides what a closed <details> holds (content-visibility: hidden).
     const shown = (element: HTMLElement) => element.checkVisibility({ visibilityProperty: true })
-    const controls = Array.from(document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [tabindex]'))
+    const scope = document.querySelector('[aria-modal="true"]') ?? document
+    const controls = Array.from(scope.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [tabindex]'))
     return controls
       .filter((element) => element.tabIndex >= 0 && !element.matches(':disabled') && shown(element))
       .map((element, index) => {

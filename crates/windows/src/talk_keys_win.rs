@@ -23,9 +23,26 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 use super::{key_target, KeyOutput, KeyTarget, MouseButton, TalkKeyError};
 
 const RECENTLY_SENT: Duration = Duration::from_millis(500);
+const BLOCKED: &str = "Windows blocked Ringpad's key press.";
+
+/// The keyboard and mouse as Windows shows them to Ringpad.
+pub trait Desktop: Send {
+    /// Whether the key is down now.
+    fn is_down(&self, target: KeyTarget) -> bool;
+    /// Presses or releases the key; false when Windows reports that it did not.
+    fn send(&self, target: KeyTarget, down: bool) -> bool;
+    /// The app in front, when it runs as administrator and Ringpad does not.
+    fn guarded_app(&self) -> Option<String>;
+}
+
+/// The signed-in user's desktop.
+pub struct UserDesktop {
+    ringpad_elevated: bool,
+}
 
 /// Sends normal Windows key presses for game talk keys.
-pub struct KeyPresser {
+pub struct KeyPresser<D: Desktop = UserDesktop> {
+    desktop: D,
     held: HashSet<String>,
     released: HashMap<String, Instant>,
 }
@@ -34,7 +51,16 @@ impl KeyPresser {
     /// Creates a key presser.
     #[must_use]
     pub fn new() -> Self {
+        Self::on(UserDesktop {
+            ringpad_elevated: ringpad_is_elevated(),
+        })
+    }
+}
+
+impl<D: Desktop> KeyPresser<D> {
+    fn on(desktop: D) -> Self {
         Self {
+            desktop,
             held: HashSet::new(),
             released: HashMap::new(),
         }
@@ -47,14 +73,22 @@ impl Default for KeyPresser {
     }
 }
 
-impl KeyOutput for KeyPresser {
+impl<D: Desktop> KeyOutput for KeyPresser<D> {
     fn hold(&mut self, keys: &[String]) -> Result<(), TalkKeyError> {
         for key in keys {
             let target = key_target(key).ok_or_else(|| TalkKeyError::Unknown(key.clone()))?;
-            if target_down(target) {
+            if self.desktop.is_down(target) {
                 continue;
             }
-            send_target(target, true)?;
+            // Windows drops this press, yet SendInput reports it as sent.
+            if let Some(app) = self.desktop.guarded_app() {
+                return Err(TalkKeyError::Blocked(format!(
+                    "{app} runs as administrator, so Windows blocks Ringpad's key presses. Run Ringpad as administrator too."
+                )));
+            }
+            if !self.desktop.send(target, true) {
+                return Err(TalkKeyError::Blocked(BLOCKED.to_string()));
+            }
             self.held.insert(key.clone());
             self.released.remove(key);
         }
@@ -62,10 +96,15 @@ impl KeyOutput for KeyPresser {
     }
 
     fn release_all(&mut self) {
+        // The release would be dropped too, leaving the key stuck down. The keys stay held, and
+        // the next call (Ringpad makes one every tick) tries again.
+        if self.held.is_empty() || self.desktop.guarded_app().is_some() {
+            return;
+        }
         let keys = self.held.drain().collect::<Vec<_>>();
         for key in keys {
             if let Some(target) = key_target(&key) {
-                let _ = send_target(target, false);
+                let _ = self.desktop.send(target, false);
             }
             self.released.insert(key, Instant::now());
         }
@@ -86,7 +125,7 @@ impl KeyOutput for KeyPresser {
     }
 }
 
-impl Drop for KeyPresser {
+impl<D: Desktop> Drop for KeyPresser<D> {
     fn drop(&mut self) {
         self.release_all();
     }
@@ -150,6 +189,23 @@ pub fn ringpad_is_elevated() -> bool {
     is_elevated(unsafe { GetCurrentProcess() })
 }
 
+impl Desktop for UserDesktop {
+    fn is_down(&self, target: KeyTarget) -> bool {
+        target_down(target)
+    }
+
+    fn send(&self, target: KeyTarget, down: bool) -> bool {
+        send_target(target, down)
+    }
+
+    fn guarded_app(&self) -> Option<String> {
+        if self.ringpad_elevated || !foreground_is_elevated() {
+            return None;
+        }
+        Some(foreground_exe().unwrap_or_else(|| "The app in front".to_string()))
+    }
+}
+
 fn target_down(target: KeyTarget) -> bool {
     let vkey = match target {
         KeyTarget::Keyboard { vkey, .. } => vkey,
@@ -161,17 +217,13 @@ fn target_down(target: KeyTarget) -> bool {
     state < 0
 }
 
-fn send_target(target: KeyTarget, down: bool) -> Result<(), TalkKeyError> {
+fn send_target(target: KeyTarget, down: bool) -> bool {
     let input = match target {
         KeyTarget::Keyboard { vkey, extended } => keyboard_input(vkey, extended, down),
         KeyTarget::Mouse(button) => mouse_input(button, down),
     };
     let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
-    if sent == 1 {
-        Ok(())
-    } else {
-        Err(TalkKeyError::Blocked(blocked_sentence()))
-    }
+    sent == 1
 }
 
 fn keyboard_input(vkey: u16, extended: bool, down: bool) -> INPUT {
@@ -223,17 +275,6 @@ fn mouse_input(button: MouseButton, down: bool) -> INPUT {
     }
 }
 
-fn blocked_sentence() -> String {
-    if foreground_is_elevated() && !ringpad_is_elevated() {
-        if let Some(exe) = foreground_exe() {
-            return format!(
-                "{exe} runs as administrator, so Windows blocks Ringpad's key presses. Run Ringpad as administrator too."
-            );
-        }
-    }
-    "Windows blocked Ringpad's key press.".to_string()
-}
-
 fn process_image_name(process: HANDLE) -> Option<String> {
     let mut buffer = vec![0_u16; 32_768];
     let mut len = buffer.len() as u32;
@@ -270,4 +311,109 @@ fn is_elevated(process: HANDLE) -> bool {
     .is_ok();
     let _ = unsafe { CloseHandle(token) };
     ok && elevation.TokenIsElevated != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// What a stand-in desktop holds down, what it was sent, and who is in front.
+    #[derive(Default)]
+    struct Fake {
+        down: Vec<KeyTarget>,
+        sent: Vec<bool>,
+        refuses: bool,
+        guarded_app: Option<String>,
+    }
+
+    struct FakeDesktop(Arc<Mutex<Fake>>);
+
+    impl Desktop for FakeDesktop {
+        fn is_down(&self, target: KeyTarget) -> bool {
+            self.0.lock().expect("fake").down.contains(&target)
+        }
+
+        fn send(&self, target: KeyTarget, down: bool) -> bool {
+            let mut fake = self.0.lock().expect("fake");
+            if fake.refuses {
+                return false;
+            }
+            fake.sent.push(down);
+            // As Windows does: the press is dropped and still reported as sent.
+            if fake.guarded_app.is_some() {
+                return true;
+            }
+            fake.down.retain(|held| *held != target);
+            if down {
+                fake.down.push(target);
+            }
+            true
+        }
+
+        fn guarded_app(&self) -> Option<String> {
+            self.0.lock().expect("fake").guarded_app.clone()
+        }
+    }
+
+    fn presser() -> (KeyPresser<FakeDesktop>, Arc<Mutex<Fake>>) {
+        let fake = Arc::new(Mutex::new(Fake::default()));
+        (KeyPresser::on(FakeDesktop(Arc::clone(&fake))), fake)
+    }
+
+    fn v() -> Vec<String> {
+        vec!["v".to_string()]
+    }
+
+    #[test]
+    fn holds_once_and_releases() {
+        let (mut keys, fake) = presser();
+        keys.hold(&v()).expect("hold");
+        keys.hold(&v()).expect("hold again");
+        assert_eq!(keys.holding(), v());
+        keys.release_all();
+        assert!(keys.holding().is_empty());
+        assert!(keys.recently_sent("v"));
+        assert_eq!(fake.lock().expect("fake").sent, [true, false]);
+    }
+
+    #[test]
+    fn a_refused_press_is_blocked() {
+        let (mut keys, fake) = presser();
+        fake.lock().expect("fake").refuses = true;
+        assert_eq!(
+            keys.hold(&v()),
+            Err(TalkKeyError::Blocked(BLOCKED.to_string()))
+        );
+        assert!(keys.holding().is_empty());
+    }
+
+    #[test]
+    fn an_administrator_app_in_front_blocks_the_press_and_is_named() {
+        let (mut keys, fake) = presser();
+        fake.lock().expect("fake").guarded_app = Some("Game.exe".to_string());
+        let Err(TalkKeyError::Blocked(reason)) = keys.hold(&v()) else {
+            panic!("the press was not blocked");
+        };
+        assert!(
+            reason.starts_with("Game.exe runs as administrator"),
+            "{reason}"
+        );
+        assert!(keys.holding().is_empty());
+        assert!(fake.lock().expect("fake").sent.is_empty());
+    }
+
+    #[test]
+    fn a_key_held_when_an_administrator_app_comes_to_the_front_is_released_later() {
+        let (mut keys, fake) = presser();
+        keys.hold(&v()).expect("hold");
+        fake.lock().expect("fake").guarded_app = Some("Taskmgr.exe".to_string());
+        keys.release_all();
+        assert_eq!(keys.holding(), v());
+
+        fake.lock().expect("fake").guarded_app = None;
+        keys.release_all();
+        assert!(keys.holding().is_empty());
+        assert!(fake.lock().expect("fake").down.is_empty());
+    }
 }

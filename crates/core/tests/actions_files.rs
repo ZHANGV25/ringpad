@@ -417,3 +417,19 @@ fn send_with_no_clip_stays_quiet_after_a_pad() {
         ActionEvent::NothingToSave
     );
 }
+
+#[test]
+fn a_quiet_voice_clips_the_same_at_any_windows_volume() {
+    let clip_at = |windows_volume_db: f32| {
+        let (mut engine, mut session) = make_session(temp_dir("grab-volume"), false, false);
+        let volume = 10_f32.powf(windows_volume_db / 20.0);
+        engine.set_source_gain(1.0 / volume);
+        let quiet_voice: Vec<f32> = voice(1.0, 0.05).iter().map(|s| s * volume).collect();
+        engine.on_source(&quiet_voice);
+        let event = grab(&mut session).expect("grab");
+        assert!(matches!(event, ActionEvent::Clipped { .. }), "{event:?}");
+        session.handle.current_send_clip().to_vec()
+    };
+    // -23.6 dB is what Windows reports with the slider at 20%.
+    assert_slice_approx(&clip_at(-23.6), &clip_at(0.0), 1e-4);
+}
