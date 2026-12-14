@@ -102,15 +102,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     repair_startup_entry(&settings);
     let start_minimized = settings.start_minimized || launched_minimized();
     let state = AppState::new(paths, settings, pads);
-    let status = {
-        let settings = state.settings.lock().map(|settings| settings.clone());
-        match settings {
-            Ok(settings) => state.runtime.start_audio(&settings, &state.paths),
-            Err(error) => dto::EngineStatus::Stopped {
-                reason: error.to_string(),
-            },
-        }
-    };
+    let status = state
+        .runtime
+        .start_audio(&state.settings, &state.paths)
+        .unwrap_or(dto::EngineStatus::Starting);
     log::info!("audio status: {status:?}");
     if let Ok(mut current) = state.status.lock() {
         *current = status;
@@ -123,11 +118,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let watcher_app = handle.clone();
     if let Err(error) = state.runtime.start_watcher(move |devices| {
-        command_support::on_devices_changed(
-            &watcher_app,
-            watcher_app.state::<AppState>().inner(),
-            &devices,
-        );
+        command_support::on_devices_changed(&watcher_app, watcher_app.state::<AppState>().inner());
         let dto: Vec<_> = devices.into_iter().map(dto::DeviceInfo::from).collect();
         let _ = watcher_app.emit("devices", dto);
     }) {

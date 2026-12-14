@@ -194,19 +194,8 @@ pub fn needs_audio_restart(previous: &settings::Settings, next: &settings::Setti
 }
 
 /// Restarts audio when a device change affects it, then reports the new status.
-pub fn on_devices_changed(
-    app: &AppHandle,
-    state: &AppState,
-    devices: &[ringpad_windows::DeviceInfo],
-) {
-    let settings = match state.settings.lock() {
-        Ok(settings) => settings.clone(),
-        Err(error) => return log::warn!("device change ignored: {error}"),
-    };
-    if let Some(status) = state
-        .runtime
-        .refresh_audio(&settings, &state.paths, devices)
-    {
+pub fn on_devices_changed(app: &AppHandle, state: &AppState) {
+    if let Some(status) = state.runtime.refresh_audio(&state.settings, &state.paths) {
         set_status(app, state, status);
         emit_playback(app, state);
     }

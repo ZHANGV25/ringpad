@@ -144,8 +144,10 @@ pub async fn update_settings(
     }
     apply_autostart(&previous, &next)?;
     if needs_audio_restart(&previous, &next) {
-        let status = state.runtime.start_audio(&next, &state.paths);
-        set_status(&app, &state, status);
+        // None: another restart began since, and took these settings with it.
+        if let Some(status) = state.runtime.start_audio(&state.settings, &state.paths) {
+            set_status(&app, &state, status);
+        }
     }
     emit(&app, "settings", next.clone());
     Ok(next)

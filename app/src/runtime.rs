@@ -1,7 +1,7 @@
 //! Runtime ownership for audio, input, watcher, and shared app state.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use ringpad_core::actions::{load_slots, Session};
@@ -52,7 +52,16 @@ pub struct AppRuntime {
     audio: Mutex<Option<Box<dyn RunningAudio>>>,
     hotkeys: Mutex<Option<HotkeyListener>>,
     watcher: Mutex<Option<DeviceWatcher>>,
-    retry: Mutex<Option<Settings>>,
+    /// Held from the stop of the old audio until the session is on the new one. Settings, the device
+    /// watcher and the timer each restart from a thread of their own: two at once could leave the
+    /// session on an engine that no longer runs.
+    restarting: Mutex<()>,
+    /// How many restarts have begun.
+    begun: AtomicU64,
+    /// The last start found the app to record closed, so the timer tries again.
+    retry: AtomicBool,
+    /// Why the last start left no audio running.
+    failure: Mutex<Option<EngineStatus>>,
     /// Identifies the devices the running service uses; see `plan_audio`.
     running_key: Mutex<Option<String>>,
     /// What the running service records, for the status line.
@@ -104,7 +113,10 @@ impl AppState {
                 audio: Mutex::new(None),
                 hotkeys: Mutex::new(None),
                 watcher: Mutex::new(None),
-                retry: Mutex::new(None),
+                restarting: Mutex::new(()),
+                begun: AtomicU64::new(0),
+                retry: AtomicBool::new(false),
+                failure: Mutex::new(None),
                 running_key: Mutex::new(None),
                 label: Mutex::new(String::new()),
                 waiting_for: Mutex::new(None),
@@ -163,71 +175,146 @@ impl AppRuntime {
         self.mic_open.store(open, Ordering::Release);
     }
 
-    /// Starts or restarts the audio service from settings.
-    pub fn start_audio(&self, settings: &Settings, paths: &AppPaths) -> EngineStatus {
-        match self.backend.devices() {
-            Ok(devices) => self.start_planned(settings, paths, &devices),
-            Err(error) => {
-                self.stop_audio();
-                stopped(error.to_string())
-            }
-        }
+    /// Starts or restarts the audio with the settings as they are when its turn comes. `None` when
+    /// another restart began after this was asked for: that one has these settings too.
+    pub fn start_audio(
+        &self,
+        settings: &Mutex<Settings>,
+        paths: &AppPaths,
+    ) -> Option<EngineStatus> {
+        self.restart(self.asked_now(), settings, paths, Restart::Always)
     }
 
     /// Restarts audio after a device change when the devices it would use are different,
     /// or when it is not running. Returns the new status, or `None` when nothing changed.
     pub fn refresh_audio(
         &self,
-        settings: &Settings,
+        settings: &Mutex<Settings>,
         paths: &AppPaths,
-        devices: &[DeviceInfo],
     ) -> Option<EngineStatus> {
-        let key = plan_audio(settings, devices, &self.mic_open)
-            .ok()
-            .map(|plan| plan.key);
-        let unchanged = key.is_some()
-            && self.is_running()
-            && self.running_key.lock().is_ok_and(|running| *running == key);
-        if unchanged {
-            return None;
-        }
-        Some(self.start_planned(settings, paths, devices))
+        self.restart(self.asked_now(), settings, paths, Restart::IfChanged)
     }
 
-    /// Restarts retryable audio sources if one is pending. While Ringpad waits for an app
-    /// that is still closed, the running service is left alone, so the mic never drops out.
-    pub fn retry_audio(&self, paths: &AppPaths) -> Option<EngineStatus> {
-        let settings = self.retry.lock().ok().and_then(|retry| retry.clone())?;
-        if let SourceSetting::App { exe, .. } = &settings.source {
+    /// Starts again when the last start found the app to record closed. While Ringpad waits for an
+    /// app that is still closed, the running service is left alone, so the mic never drops out.
+    /// Like [`AppRuntime::rebind_closed_app`] it runs on a timer, so it never waits for a turn.
+    pub fn retry_audio(
+        &self,
+        settings: &Mutex<Settings>,
+        paths: &AppPaths,
+    ) -> Option<EngineStatus> {
+        if !self.retry.load(Ordering::Acquire) {
+            return None;
+        }
+        let turn = self.turn_if_free()?;
+        if let SourceSetting::App { exe, .. } = &current(settings).source {
             if self.is_waiting() && !self.backend.app_running(exe) {
                 return None;
             }
         }
-        Some(self.start_audio(&settings, paths))
+        self.restart_now(&turn, settings, paths, Restart::Always)
     }
 
     /// Restarts audio once the app being recorded has closed. A recording bound to a closed
     /// process stays silent even after the app opens again; the restart waits for it instead
     /// (the mic keeps working) and records the new process once it runs.
-    pub fn rebind_closed_app(&self, settings: &Settings, paths: &AppPaths) -> Option<EngineStatus> {
-        let SourceSetting::App { exe, .. } = &settings.source else {
+    pub fn rebind_closed_app(
+        &self,
+        settings: &Mutex<Settings>,
+        paths: &AppPaths,
+    ) -> Option<EngineStatus> {
+        let turn = self.turn_if_free()?;
+        let SourceSetting::App { exe, .. } = current(settings).source else {
             return None;
         };
         if self.is_waiting() {
             return None;
         }
         let pid = self.audio.lock().ok()?.as_ref()?.source_pid()?;
-        if !self.backend.app_process_closed(exe, pid) {
+        if !self.backend.app_process_closed(&exe, pid) {
             return None;
         }
         log::info!("{exe} closed, so audio restarts to find it again");
-        Some(self.start_audio(settings, paths))
+        self.restart_now(&turn, settings, paths, Restart::Always)
     }
 
-    /// Returns the running service's status, or `None` when no service was started.
+    /// Where a restart asked for now stands among the others, see [`AppRuntime::restart`]. Take it
+    /// after the change it is for.
+    fn asked_now(&self) -> u64 {
+        self.begun.load(Ordering::Acquire)
+    }
+
+    /// Waits for its turn and restarts. One that began after this was asked for has read newer
+    /// settings and devices than this is about, so then this is dropped. That holds too when the
+    /// other one found nothing to restart: every setting that needs a restart is in the plan's key.
+    fn restart(
+        &self,
+        asked: u64,
+        settings: &Mutex<Settings>,
+        paths: &AppPaths,
+        when: Restart,
+    ) -> Option<EngineStatus> {
+        let turn = self
+            .restarting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.begun.load(Ordering::Acquire) > asked {
+            return None;
+        }
+        self.restart_now(&turn, settings, paths, when)
+    }
+
+    /// A turn to restart, unless someone else has it.
+    fn turn_if_free(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.restarting.try_lock() {
+            Ok(turn) => Some(turn),
+            Err(TryLockError::Poisoned(turn)) => Some(turn.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn restart_now(
+        &self,
+        _turn: &MutexGuard<'_, ()>,
+        settings: &Mutex<Settings>,
+        paths: &AppPaths,
+        when: Restart,
+    ) -> Option<EngineStatus> {
+        // Counted before the settings and the devices are read, so a change made before this count
+        // is in what this start reads.
+        self.begun.fetch_add(1, Ordering::AcqRel);
+        let settings = current(settings);
+        let devices = match self.backend.devices() {
+            Ok(devices) => devices,
+            Err(error) => {
+                self.stop_audio();
+                return Some(self.note_failure(stopped(error.to_string())));
+            }
+        };
+        if when == Restart::IfChanged && self.runs_as_planned(&settings, &devices) {
+            return None;
+        }
+        Some(self.start_planned(&settings, paths, &devices))
+    }
+
+    /// True while the audio runs on the devices these settings would use.
+    fn runs_as_planned(&self, settings: &Settings, devices: &[DeviceInfo]) -> bool {
+        let key = plan_audio(settings, devices, &self.mic_open)
+            .ok()
+            .map(|plan| plan.key);
+        key.is_some()
+            && self.is_running()
+            && self.running_key.lock().is_ok_and(|running| *running == key)
+    }
+
+    /// Returns the running service's status, or why the last start left none. `None` before the
+    /// first start and during a restart.
     pub fn audio_status(&self) -> Option<EngineStatus> {
         let audio = self.audio.lock().ok()?;
-        let status = audio.as_ref()?.status();
+        let Some(service) = audio.as_ref() else {
+            return self.failure.lock().ok()?.clone();
+        };
+        let status = service.status();
         let waiting_for = self.waiting_for.lock().ok().and_then(|app| app.clone());
         Some(match (status, waiting_for) {
             (ringpad_windows::ServiceStatus::Running, Some(source_label)) => {
@@ -253,19 +340,18 @@ impl AppRuntime {
         self.stop_audio();
         let plan = match plan_audio(settings, devices, &self.mic_open) {
             Ok(plan) => plan,
-            Err(status) => return status,
+            Err(status) => return self.note_failure(status),
         };
         match self.backend.start(plan.config.clone()) {
             Ok((service, handle)) => {
                 self.adopt(service, handle, &plan, None, paths);
-                self.clear_retry();
                 EngineStatus::Running {
                     source_label: plan.label,
                 }
             }
             Err(BackendError::AppNotRunning(_exe)) => {
                 // Run without recording until the app opens, so the mic and clips still play.
-                self.set_retry(settings.clone());
+                self.retry.store(true, Ordering::Release);
                 let idle = ServiceConfig {
                     source: SourceSpec::Nothing,
                     ..plan.config.clone()
@@ -278,10 +364,10 @@ impl AppRuntime {
                             source_label: label,
                         }
                     }
-                    Err(error) => stopped(error.to_string()),
+                    Err(error) => self.note_failure(stopped(error.to_string())),
                 }
             }
-            Err(error) => stopped(error.to_string()),
+            Err(error) => self.note_failure(stopped(error.to_string())),
         }
     }
 
@@ -320,7 +406,18 @@ impl AppRuntime {
         )
     }
 
+    fn note_failure(&self, status: EngineStatus) -> EngineStatus {
+        if let Ok(mut failure) = self.failure.lock() {
+            *failure = Some(status.clone());
+        }
+        status
+    }
+
     fn stop_audio(&self) {
+        self.retry.store(false, Ordering::Release);
+        if let Ok(mut failure) = self.failure.lock() {
+            *failure = None;
+        }
         if let Ok(mut audio) = self.audio.lock() {
             drop(audio.take());
         }
@@ -354,18 +451,6 @@ impl AppRuntime {
         session.clips_dir = Some(paths.clips_dir.clone());
         session.slots_dir = Some(paths.slots_dir.clone());
     }
-
-    fn set_retry(&self, settings: Settings) {
-        if let Ok(mut retry) = self.retry.lock() {
-            *retry = Some(settings);
-        }
-    }
-
-    fn clear_retry(&self) {
-        if let Ok(mut retry) = self.retry.lock() {
-            *retry = None;
-        }
-    }
 }
 
 fn source_spec(source: &SourceSetting) -> SourceSpec {
@@ -374,6 +459,21 @@ fn source_spec(source: &SourceSetting) -> SourceSpec {
         SourceSetting::Device { id } => SourceSpec::DeviceLoopback(id.clone()),
         SourceSetting::App { exe, .. } => SourceSpec::App(exe.clone()),
     }
+}
+
+/// When a restart is worth the moment of silence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Restart {
+    Always,
+    /// Only when the audio does not run, or would use other devices.
+    IfChanged,
+}
+
+fn current(settings: &Mutex<Settings>) -> Settings {
+    settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 /// The service config resolved from settings and the current devices.
@@ -521,236 +621,5 @@ pub(crate) mod test_support {
 mod restart_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::test_support::{new_engine, state_in, state_with};
-    use super::*;
-    use crate::audio_backend::fake::device;
-
-    fn devices(default_output: &str) -> Vec<DeviceInfo> {
-        vec![
-            device(
-                "phones",
-                DeviceDirection::Output,
-                default_output == "phones",
-            ),
-            device(
-                "speakers",
-                DeviceDirection::Output,
-                default_output == "speakers",
-            ),
-            device("spdif", DeviceDirection::Output, false),
-            device("cable", DeviceDirection::Output, false),
-            device("mic", DeviceDirection::Input, true),
-        ]
-    }
-
-    fn planned(settings: &Settings, devices: &[DeviceInfo]) -> Result<AudioPlan, EngineStatus> {
-        plan_audio(settings, devices, &Arc::default())
-    }
-
-    fn key(settings: &Settings, devices: &[DeviceInfo]) -> String {
-        planned(settings, devices)
-            .map(|plan| plan.key)
-            .unwrap_or_default()
-    }
-
-    /// Plays a steady sound under a steady voice. Returns the last sample the team hears, and the
-    /// last one in the headphones.
-    fn heard(state: &AppState, engine: &mut Engine, sound: f32, voice: f32) -> (f32, f32) {
-        let clip = ringpad_core::clip::clip_from_vec(vec![sound; 48_000]);
-        let play = |session: &mut Session| session.handle.play_send_clip(clip);
-        play(&mut state.runtime.session.lock().expect("session")).expect("play");
-        let (mut team, mut phones) = ([0.0; 480], [0.0; 480]);
-        for _ in 0..40 {
-            engine.on_mic(&[voice; 480]);
-            engine.render_virtual_mic(&mut team);
-            engine.render_headphones(&mut phones);
-        }
-        (team[479], phones[479])
-    }
-
-    fn close(actual: f32, expected: f32) {
-        assert!(
-            (actual - expected).abs() < 1e-3,
-            "{actual} is not {expected}"
-        );
-    }
-
-    #[test]
-    fn levels_changed_while_waiting_for_an_app_are_kept_when_it_opens() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let when_the_wait_began = Settings {
-            send_volume: 0.9,
-            monitor_volume: 0.8,
-            ducking: true,
-            grab_seconds: 5.0,
-            even_loudness: true,
-            ..Settings::default()
-        };
-        let state = state_with(dir.path(), when_the_wait_began.clone());
-        let now = Settings {
-            send_volume: 0.2,
-            monitor_volume: 0.3,
-            ducking: false,
-            grab_seconds: 9.0,
-            even_loudness: false,
-            ..when_the_wait_began.clone()
-        };
-        crate::command_support::apply_live_settings(&state, &when_the_wait_began, &now);
-
-        // The app opens, and audio restarts.
-        let (mut engine, handle) = new_engine();
-        state.runtime.replace_session(handle, &state.paths);
-
-        let (team, phones) = heard(&state, &mut engine, 1.0, 0.0);
-        close(team, 0.2);
-        close(phones, 0.3);
-        close(heard(&state, &mut engine, 0.0, 0.5).0, 0.5);
-        let session = state.runtime.session.lock().expect("session");
-        assert_eq!((session.seconds, session.even_loudness), (9.0, false));
-    }
-
-    #[test]
-    fn the_first_engine_starts_at_the_saved_levels() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let saved = Settings {
-            send_volume: 0.25,
-            monitor_volume: 0.35,
-            ducking: false,
-            ..Settings::default()
-        };
-        let state = state_with(dir.path(), saved);
-        let (mut engine, handle) = new_engine();
-        state.runtime.replace_session(handle, &state.paths);
-        let (team, phones) = heard(&state, &mut engine, 1.0, 0.0);
-        close(team, 0.25);
-        close(phones, 0.35);
-        close(heard(&state, &mut engine, 0.0, 0.5).0, 0.5);
-    }
-
-    /// The UI's fake engine is held to the same result (`fakePadModes.test.ts`).
-    #[test]
-    fn a_clip_saved_over_a_pad_takes_the_name_and_leaves_the_rest() {
-        use ringpad_core::pads::PlayMode;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let state = state_in(dir.path());
-        let mut session = state.runtime.session.lock().expect("session");
-        let clip = |level| ringpad_core::clip::clip_from_vec(vec![level; 8]);
-        let pads = &mut session.pads;
-        pads.store(2, clip(0.1), "Airhorn").expect("store");
-        pads.set_volume(2, 0.3).expect("volume");
-        pads.set_hotkey(2, Some("f5".to_string())).expect("hotkey");
-        pads.set_mode(2, PlayMode::Loop).expect("mode");
-        pads.set_mute_mic(2, true).expect("mute");
-        crate::command_support::save_pad_metadata(&state, &session.pads).expect("save");
-
-        session.handle.load_send_clip(clip(0.7)).expect("load");
-        ringpad_core::actions::save_current_to_pad(&mut session, 2).expect("save");
-        // What both the command and the hotkey do next.
-        crate::command_support::finish_saved_pad(&state, &mut session, 2).expect("finish");
-
-        // "Airhorn" was the old sound. A clip is called what it would be on an empty pad.
-        let pad = session.pads.get(2).expect("slot").expect("pad");
-        assert_eq!(pad.clip[0], 0.7);
-        assert_eq!((pad.name.as_str(), pad.volume), ("Pad 2", 0.3));
-        assert_eq!(pad.hotkey.as_deref(), Some("f5"));
-        assert_eq!((pad.mode, pad.mute_mic), (PlayMode::Loop, true));
-        let on_disk = PadsStore::load(&state.paths.pads_json).expect("load");
-        let saved = on_disk.get(2).expect("slot");
-        assert_eq!((saved.name.as_str(), saved.volume), ("Pad 2", 0.3));
-        assert_eq!(saved.hotkey.as_deref(), Some("f5"));
-        assert!(saved.mute_mic);
-    }
-
-    #[test]
-    fn a_volume_set_while_audio_restarts_is_not_undone_by_the_restart() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let state = state_in(dir.path());
-        let set_volume = |volume| {
-            let mut session = state.runtime.session.lock().expect("session");
-            ringpad_core::actions::set_pad_volume(&mut session, 1, volume).expect("volume");
-            crate::command_support::save_pad_metadata(&state, &session.pads).expect("save");
-        };
-        let sound = ringpad_core::clip::clip_from_vec(vec![0.1; 8]);
-        let store = |session: &mut Session| session.pads.store(1, sound, "Pad 1");
-        store(&mut state.runtime.session.lock().expect("session")).expect("store");
-        set_volume(0.9);
-
-        // The restart has its new engine when the slider moves once more.
-        let (_, handle) = Engine::new(EngineConfig::new(48_000, 48_000, None, 48_000));
-        set_volume(0.2);
-        state.runtime.replace_session(handle, &state.paths);
-
-        // Any later save writes what the session holds.
-        let session = state.runtime.session.lock().expect("session");
-        crate::command_support::save_pad_metadata(&state, &session.pads).expect("save");
-        let saved = PadsStore::load(&state.paths.pads_json).expect("load");
-        assert_eq!(saved.get(1).expect("slot").volume, 0.2);
-    }
-
-    #[test]
-    fn a_new_default_output_restarts_only_sources_that_follow_it() {
-        let follows = Settings {
-            headphones: Some("phones".to_string()),
-            ..Settings::default()
-        };
-        assert_ne!(
-            key(&follows, &devices("phones")),
-            key(&follows, &devices("speakers"))
-        );
-
-        let app = Settings {
-            source: SourceSetting::App {
-                exe: "Discord.exe".to_string(),
-                name: "Discord".to_string(),
-            },
-            ..follows
-        };
-        assert_eq!(
-            key(&app, &devices("phones")),
-            key(&app, &devices("speakers"))
-        );
-    }
-
-    #[test]
-    fn relays_only_a_recorded_device() {
-        let spdif = Settings {
-            source: SourceSetting::Device {
-                id: "spdif".to_string(),
-            },
-            relay_source: true,
-            ..Settings::default()
-        };
-        let plan = planned(&spdif, &devices("phones")).expect("plan");
-        assert!(plan.config.forward_source);
-        assert_eq!(plan.label, "spdif name");
-
-        let default = Settings {
-            relay_source: true,
-            ..Settings::default()
-        };
-        let plan = planned(&default, &devices("phones")).expect("plan");
-        assert!(!plan.config.forward_source);
-        assert_eq!(plan.label, "what you hear");
-    }
-
-    #[test]
-    fn needs_setup_without_a_cable_and_names_a_missing_device() {
-        let no_cable: Vec<_> = devices("phones")
-            .into_iter()
-            .filter(|device| device.virtual_cable.is_none())
-            .collect();
-        assert!(matches!(
-            planned(&Settings::default(), &no_cable),
-            Err(EngineStatus::NeedsSetup { .. })
-        ));
-        let gone = SourceSetting::Device {
-            id: "usb".to_string(),
-        };
-        assert_eq!(
-            source_label(&gone, &devices("phones")),
-            "a disconnected device"
-        );
-    }
-}
+#[path = "runtime_tests.rs"]
+mod tests;

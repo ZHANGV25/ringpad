@@ -114,6 +114,10 @@ pub(crate) mod fake {
             *self.0.devices.lock().expect("devices") = devices;
         }
 
+        pub(crate) fn set_apps_open(&self, open: bool) {
+            self.0.apps_open.store(open, Ordering::Release);
+        }
+
         /// Runs while the audio starts, with the engine as the audio thread has it by then.
         pub(crate) fn on_start(
             &self,
