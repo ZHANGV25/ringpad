@@ -189,7 +189,9 @@ fn check_cable(
 fn amplitude(samples: &[f32], hz: f32) -> f32 {
     // In short pieces: the running sums lose precision over long ones.
     let pieces: Vec<f32> = samples
-        .chunks_exact(480)
+        .as_chunks::<480>()
+        .0
+        .iter()
         .map(|piece| 2.0 * goertzel(piece, hz).max(0.0).sqrt() / piece.len() as f32)
         .collect();
     pieces.iter().sum::<f32>() / pieces.len().max(1) as f32
