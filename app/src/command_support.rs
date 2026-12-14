@@ -87,16 +87,24 @@ pub fn playback_from_session(session: &ringpad_core::actions::Session) -> Playba
     }
 }
 
-/// Applies metadata, persists pads, emits pads, and returns one pad.
-pub fn update_saved_pad(app: &AppHandle, state: &AppState, slot: usize) -> Result<PadInfo, String> {
+/// Finishes saving the clip to a pad (one-based): puts back what belongs to the pad and not to its
+/// sound, and writes it to disk. Call it under the same session lock as the save, so nothing else
+/// writes the bare new pad to disk in between.
+///
+/// The old name goes with the old sound. A clip has no name of its own, so the pad is called what it
+/// would be if it had been empty. A name the person typed goes too: `pads.json` does not say where
+/// a name came from.
+pub fn finish_saved_pad(
+    state: &AppState,
+    session: &mut ringpad_core::actions::Session,
+    slot: usize,
+) -> Result<(), String> {
     {
-        let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        let store = state.pads_store.lock().map_err(lock_error)?.clone();
+        let mut store = state.pads_store.lock().map_err(lock_error)?;
+        store.set_filled_defaults(slot, format!("Pad {slot}"));
         store.apply_to_bank(&mut session.pads);
-        save_pad_metadata(state, &session.pads)?;
     }
-    emit_pads(app, state)?;
-    pad_by_slot(state, slot)
+    save_pad_metadata(state, &session.pads)
 }
 
 /// Persists filled core pad metadata.

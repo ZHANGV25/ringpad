@@ -599,7 +599,7 @@ mod tests {
 
     /// The UI's fake engine is held to the same result (`fakePadModes.test.ts`).
     #[test]
-    fn a_clip_saved_over_a_pad_changes_the_sound_and_nothing_else() {
+    fn a_clip_saved_over_a_pad_takes_the_name_and_leaves_the_rest() {
         use ringpad_core::pads::PlayMode;
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -617,14 +617,19 @@ mod tests {
         session.handle.load_send_clip(clip(0.7)).expect("load");
         ringpad_core::actions::save_current_to_pad(&mut session, 2).expect("save");
         // What both the command and the hotkey do next.
-        let store = state.pads_store.lock().expect("pads").clone();
-        store.apply_to_bank(&mut session.pads);
+        crate::command_support::finish_saved_pad(&state, &mut session, 2).expect("finish");
 
+        // "Airhorn" was the old sound. A clip is called what it would be on an empty pad.
         let pad = session.pads.get(2).expect("slot").expect("pad");
         assert_eq!(pad.clip[0], 0.7);
-        assert_eq!((pad.name.as_str(), pad.volume), ("Airhorn", 0.3));
+        assert_eq!((pad.name.as_str(), pad.volume), ("Pad 2", 0.3));
         assert_eq!(pad.hotkey.as_deref(), Some("f5"));
         assert_eq!((pad.mode, pad.mute_mic), (PlayMode::Loop, true));
+        let on_disk = PadsStore::load(&state.paths.pads_json).expect("load");
+        let saved = on_disk.get(2).expect("slot");
+        assert_eq!((saved.name.as_str(), saved.volume), ("Pad 2", 0.3));
+        assert_eq!(saved.hotkey.as_deref(), Some("f5"));
+        assert!(saved.mute_mic);
     }
 
     #[test]

@@ -55,7 +55,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `preview_clip()`
 - `send_clip()`: plays the clip (the last `grab_clip`) to the cable. Playing a pad or the test tone never replaces the clip, so `send_clip` and `save_clip_to_pad` still use it afterwards.
 - `stop_all()`
-- `save_clip_to_pad({ slot }) -> PadInfo`: over a filled pad only the sound changes; its name, volume, hotkey, mode and `muteMic` stay.
+- `save_clip_to_pad({ slot }) -> PadInfo`: over a filled pad the sound and the name change; its volume, hotkey, mode and `muteMic` stay. A clip has no name of its own, so the pad is called `Pad N`, as an empty pad would be, also when the person typed the old name: `pads.json` does not say where a name came from. There is no undo. The save hotkey does the same.
 - `play_pad({ slot })`
 - `import_pad({ slot, path }) -> PadInfo`
 - `pick_sound_file() -> string | null`: opens Windows' file picker for a WAV, MP3, OGG or FLAC file; `null` when it is closed without one. Clicking an empty pad with no clip calls it, then `import_pad`.

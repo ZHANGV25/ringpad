@@ -179,8 +179,7 @@ export class FakeEngineApi implements EngineApi {
     if (!this.clip) {
       throw new Error('No clip to save')
     }
-    const name = this.pads[slot]?.name ?? `Pad ${slot + 1}`
-    const pad = this.putSound(slot, name, this.clip.seconds, this.clip.peaks)
+    const pad = this.putSound(slot, `Pad ${slot + 1}`, this.clip.seconds, this.clip.peaks)
     this.playback = { ...this.playback, saveArmed: false }
     this.emit('pads', clonePads(this.pads))
     this.emit('playback', { ...this.playback })

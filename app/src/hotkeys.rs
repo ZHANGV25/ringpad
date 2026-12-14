@@ -244,25 +244,16 @@ fn handle_pad(app: &AppHandle, state: &AppState, slot: usize) -> Result<(), Stri
             .session
             .lock()
             .map_err(|error| error.to_string())?;
-        ringpad_core::actions::slot_pressed(&mut session, slot, commands::now_seconds())
-            .map_err(|error| error.to_string())?
+        let event =
+            ringpad_core::actions::slot_pressed(&mut session, slot, commands::now_seconds())
+                .map_err(|error| error.to_string())?;
+        if matches!(event, ringpad_core::actions::ActionEvent::SavedToPad { .. }) {
+            commands::finish_saved_pad(state, &mut session, slot)?;
+        }
+        event
     };
     match event {
-        ringpad_core::actions::ActionEvent::SavedToPad { .. } => {
-            let mut session = state
-                .runtime
-                .session
-                .lock()
-                .map_err(|error| error.to_string())?;
-            let store = state
-                .pads_store
-                .lock()
-                .map_err(|error| error.to_string())?
-                .clone();
-            store.apply_to_bank(&mut session.pads);
-            commands::save_pad_metadata(state, &session.pads)?;
-            commands::emit_pads(app, state)
-        }
+        ringpad_core::actions::ActionEvent::SavedToPad { .. } => commands::emit_pads(app, state),
         ringpad_core::actions::ActionEvent::EmptyPad { slot } => {
             Err(format!("Pad {slot} is empty"))
         }

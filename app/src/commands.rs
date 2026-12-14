@@ -11,8 +11,7 @@ use tauri_plugin_opener::OpenerExt as _;
 
 use crate::command_support::{
     apply_autostart, apply_live_settings, clean_pad_name, emit, lock_error, needs_audio_restart,
-    next_clip_id, pad_by_slot, set_status, slot_one_based, string_error, update_saved_pad,
-    virtual_capture_hint,
+    next_clip_id, pad_by_slot, set_status, slot_one_based, string_error, virtual_capture_hint,
 };
 use crate::dto::{self, AudioApp, ClipInfo, DeviceInfo, MicUser, PadInfo, Snapshot};
 use crate::import;
@@ -21,8 +20,8 @@ use crate::runtime::AppState;
 use crate::settings;
 
 pub(crate) use crate::command_support::{
-    emit_error, emit_pads, emit_playback, emit_talk, now_seconds, playback_from_session,
-    save_pad_metadata,
+    emit_error, emit_pads, emit_playback, emit_talk, finish_saved_pad, now_seconds,
+    playback_from_session, save_pad_metadata,
 };
 
 /// Returns a complete UI snapshot.
@@ -249,13 +248,17 @@ pub async fn save_clip_to_pad(
     let one = slot_one_based(slot)?;
     let event = {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        actions::save_current_to_pad(&mut session, one).map_err(string_error)?
+        let event = actions::save_current_to_pad(&mut session, one).map_err(string_error)?;
+        if matches!(event, actions::ActionEvent::SavedToPad { .. }) {
+            finish_saved_pad(&state, &mut session, one)?;
+        }
+        event
     };
     match event {
         actions::ActionEvent::SavedToPad { .. } => {
-            let pad = update_saved_pad(&app, &state, one)?;
+            emit_pads(&app, &state)?;
             emit_playback(&app, &state);
-            Ok(pad)
+            pad_by_slot(&state, one)
         }
         actions::ActionEvent::NothingToSave => Err("No clip to save".to_string()),
         _ => Err("Pad save failed".to_string()),
