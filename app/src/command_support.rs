@@ -277,3 +277,78 @@ pub fn lock_error<T>(error: std::sync::PoisonError<T>) -> String {
 pub fn string_error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ringpad_core::actions::{play_pad, play_tone, send_last, Session};
+    use ringpad_core::clip::{clip_from_vec, Clip};
+    use ringpad_core::engine::{Engine, EngineConfig};
+    use ringpad_core::pads::PlayMode;
+
+    const BLOCK: usize = 480;
+
+    fn sound(blocks: usize) -> Clip {
+        clip_from_vec(vec![0.1; BLOCK * blocks])
+    }
+
+    fn render(engine: &mut Engine, blocks: usize) {
+        for _ in 0..blocks {
+            engine.render_virtual_mic(&mut [0.0; BLOCK]);
+        }
+    }
+
+    /// Pad 1 plays alone for five blocks, pad 2 loops over other sounds, and a clip is loaded.
+    fn board() -> (Engine, Session) {
+        let (engine, handle) = Engine::new(EngineConfig::new(48_000, 48_000, None, 48_000));
+        let mut session = Session::new(handle);
+        session.handle.load_send_clip(sound(50)).expect("load");
+        for slot in [1, 2] {
+            session.pads.store(slot, sound(5), "pad").expect("store");
+        }
+        session.pads.set_mode(2, PlayMode::Loop).expect("mode");
+        (engine, session)
+    }
+
+    fn lit(session: &Session) -> Vec<usize> {
+        let shown = playback_from_session(session).pads_playing;
+        (0..shown.len()).filter(|slot| shown[*slot]).collect()
+    }
+
+    #[test]
+    fn the_test_tone_lights_up_no_pad() {
+        // The last pad had ended, or is cut off by the tone.
+        for blocks_before_the_tone in [10, 2] {
+            let (mut engine, mut session) = board();
+            play_pad(&mut session, 1).expect("play");
+            render(&mut engine, 1);
+            assert_eq!(lit(&session), [0]);
+            render(&mut engine, blocks_before_the_tone);
+
+            play_tone(&mut session, sound(50)).expect("tone");
+            render(&mut engine, 1);
+            let playback = playback_from_session(&session);
+            assert!(playback.sending);
+            assert_eq!(playback.pad, None);
+            assert!(lit(&session).is_empty(), "{:?}", lit(&session));
+        }
+    }
+
+    #[test]
+    fn pads_and_the_clip_still_show_as_they_did_around_a_tone() {
+        let (mut engine, mut session) = board();
+        play_tone(&mut session, sound(50)).expect("tone");
+        play_pad(&mut session, 2).expect("over the tone");
+        render(&mut engine, 1);
+        assert_eq!(lit(&session), [1]);
+        play_pad(&mut session, 1).expect("cuts both");
+        render(&mut engine, 1);
+        assert_eq!(lit(&session), [0]);
+        assert_eq!(playback_from_session(&session).pad, Some(0));
+        play_tone(&mut session, sound(1)).expect("tone");
+        send_last(&mut session).expect("the clip is still loaded");
+        render(&mut engine, 3);
+        assert!(playback_from_session(&session).sending);
+        assert!(lit(&session).is_empty());
+    }
+}

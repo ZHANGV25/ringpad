@@ -124,7 +124,8 @@ pub struct Session {
     pub clips_dir: Option<PathBuf>,
     /// Optional directory for saved pads.
     pub slots_dir: Option<PathBuf>,
-    /// The pad (1-based) the send player last started, or `None` when it last started the clip.
+    /// The pad (1-based) the send player last started, or `None` when it last started the clip or
+    /// the test tone.
     pub playing_pad: Option<usize>,
     /// Bring each new clip to an even loudness ([crate::loudness]) instead of to a peak level.
     pub even_loudness: bool,
@@ -196,6 +197,13 @@ pub fn send_last(session: &mut Session) -> Result<ActionEvent, ActionError> {
     session.handle.replay_send_clip()?;
     session.playing_pad = None;
     Ok(ActionEvent::SendingClip)
+}
+
+/// Plays a sound that is neither the clip nor a pad (the test tone), alone. The clip stays loaded.
+pub fn play_tone(session: &mut Session, tone: Clip) -> Result<(), ActionError> {
+    session.handle.play_send_clip(tone)?;
+    session.playing_pad = None;
+    Ok(())
 }
 
 /// Toggles save-arm state.

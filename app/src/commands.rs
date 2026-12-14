@@ -505,10 +505,7 @@ pub async fn play_test_tone(app: AppHandle, state: State<'_, AppState>) -> Resul
         .collect();
     {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        session
-            .handle
-            .play_send_clip(clip_from_vec(samples))
-            .map_err(string_error)?;
+        actions::play_tone(&mut session, clip_from_vec(samples)).map_err(string_error)?;
     }
     emit_playback(&app, &state);
     Ok(())
