@@ -79,8 +79,8 @@ pub fn import_pad_file(
     };
     let slot_path = slots_dir.join(format!("slot{slot}.wav"));
     save_wav(&samples, IMPORT_RATE, slot_path)?;
-    bank.store(slot, clip_from_vec(samples), stem.clone())?;
-    metadata.set_filled_defaults(slot, stem);
+    bank.store(slot, clip_from_vec(samples), stem.as_str())?;
+    metadata.set_filled_defaults(slot, &stem);
     metadata.apply_to_bank(bank);
     Ok(())
 }

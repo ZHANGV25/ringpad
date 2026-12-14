@@ -64,20 +64,40 @@ test.describe('empty pads', () => {
 })
 
 test.describe('saving the clip over a pad', () => {
-  test('replaces the pad’s sound and name', async ({ page }) => {
+  /** Saves a clip over pad 1, which is called `name`. */
+  async function saveOver(page: Page, name: RegExp): Promise<void> {
     const main = mainWindow(page)
-    await openMainWindow(page)
-    await main.pads.getByRole('button', { name: 'Add a sound to pad 1' }).click()
-    await expect(main.pads.getByRole('button', { name: 'Play Air horn' })).toBeVisible()
     await clipWithButton(page)
     await main.save.click()
     const sheet = page.getByRole('dialog', { name: 'Save clip to a pad' })
-    await expect(sheet.getByText('Saving over a pad replaces its sound and name.')).toBeVisible()
-    await sheet.getByRole('button', { name: /^1\s*Air horn$/ }).click()
+    await expect(sheet.getByText('Saving over a pad replaces its sound. A name you typed stays.')).toBeVisible()
+    await sheet.getByRole('button', { name }).click()
     await expect(sheet).toHaveCount(0)
     await expect.poll(async () => (await enginePads(page))[0]?.seconds).toBe(5)
-    await expect(main.pads.getByRole('button', { name: 'Play Pad 1' })).toBeVisible()
-    await expect(main.pads.getByRole('button', { name: 'Play Air horn' })).toHaveCount(0)
+  }
+
+  test('replaces the sound, and the name that came with it', async ({ page }) => {
+    const { pads } = mainWindow(page)
+    await openMainWindow(page)
+    await pads.getByRole('button', { name: 'Add a sound to pad 1' }).click()
+    await expect(pads.getByRole('button', { name: 'Play Air horn' })).toBeVisible()
+    await saveOver(page, /^1\s*Air horn$/)
+    await expect(pads.getByRole('button', { name: 'Play Pad 1' })).toBeVisible()
+    await expect(pads.getByRole('button', { name: 'Play Air horn' })).toHaveCount(0)
+  })
+
+  test('keeps a name the person typed', async ({ page }) => {
+    const { pads } = mainWindow(page)
+    await openMainWindow(page)
+    await pads.getByRole('button', { name: 'Add a sound to pad 1' }).click()
+    const options = await openPadSheet(page, 0, 'right-click')
+    const name = options.getByRole('textbox', { name: 'Name' })
+    await name.fill('Victory')
+    await name.press('Enter')
+    await page.keyboard.press('Escape')
+    await expect(pads.getByRole('button', { name: 'Play Victory' })).toBeVisible()
+    await saveOver(page, /^1\s*Victory$/)
+    await expect(pads.getByRole('button', { name: 'Play Victory' })).toBeVisible()
   })
 })
 

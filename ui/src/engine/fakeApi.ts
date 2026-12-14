@@ -37,6 +37,8 @@ export class FakeEngineApi implements EngineApi {
   private talk: TalkState = cloneTalk(DEFAULT_TALK)
   private clip: ClipInfo | null = null
   private pads: Array<PadInfo | null> = Array.from({ length: 8 }, () => null)
+  /** Pads whose name the person typed. A new sound leaves it alone. */
+  private typedNames: ReadonlySet<number> = new Set()
   private playback: Playback = { sending: false, previewing: false, saveArmed: false }
   private keyCapture = false
   private heldKeys = new Set<string>()
@@ -186,11 +188,12 @@ export class FakeEngineApi implements EngineApi {
     return clonePad(pad)
   }
 
-  /** Puts a sound on a pad. Like the real engine, a pad that had one keeps its volume, key, mode and mic switch. */
+  /** Puts a sound on a pad. Like the real engine, a pad that had one keeps its volume, key, mode, mic switch and a typed name. */
   private putSound(slot: number, name: string, seconds: number, peaks: number[]): PadInfo {
     const fresh = makePad(slot, name, seconds, peaks, DEFAULT_PAD_HOTKEYS[slot] ?? null)
     const before = this.pads[slot]
-    const pad = before ? { ...before, name, seconds: fresh.seconds, peaks: fresh.peaks } : fresh
+    const named = this.typedNames.has(slot) ? {} : { name }
+    const pad = before ? { ...before, ...named, seconds: fresh.seconds, peaks: fresh.peaks } : fresh
     this.pads = this.pads.map((current, index) => (index === slot ? pad : current))
     return pad
   }
@@ -285,10 +288,17 @@ export class FakeEngineApi implements EngineApi {
 
   async renamePad({ slot, name }: { slot: number; name: string }): Promise<PadInfo> {
     const pad = requirePad(this.pads, slot)
-    const next = { ...pad, name: name.trim() || `Pad ${slot + 1}` }
+    const own = `Pad ${slot + 1}`
+    const next = { ...pad, name: name.trim() || own }
+    if (next.name !== pad.name) this.noteTypedName(slot, next.name !== own)
     this.pads = this.pads.map((current, index) => (index === slot ? next : current))
     this.emit('pads', clonePads(this.pads))
     return clonePad(next)
+  }
+
+  private noteTypedName(slot: number, typed: boolean): void {
+    const others = [...this.typedNames].filter((other) => other !== slot)
+    this.typedNames = new Set(typed ? [...others, slot] : others)
   }
 
   async setPadVolume({ slot, volume }: { slot: number; volume: number }): Promise<PadInfo> {
@@ -309,6 +319,7 @@ export class FakeEngineApi implements EngineApi {
 
   async clearPad({ slot }: { slot: number }): Promise<void> {
     this.endPad(slot)
+    this.noteTypedName(slot, false)
     this.pads = this.pads.map((current, index) => (index === slot ? null : current))
     this.emit('pads', clonePads(this.pads))
   }

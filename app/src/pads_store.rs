@@ -79,6 +79,21 @@ pub struct PadMetadata {
     /// Whether the mic goes quiet while the pad sounds. Off in files saved before it existed.
     #[serde(default)]
     pub mute_mic: bool,
+    /// Whether the person typed the name. Unset in files saved before it existed, and on a pad
+    /// nobody named, see [`PadMetadata::has_typed_name`]. A flag and not a list of origins: an
+    /// older Ringpad drops a field it does not know, but a value it does not know would cost it
+    /// the whole board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_typed: Option<bool>,
+}
+
+impl PadMetadata {
+    /// Whether the name is the person's own, so a new sound must leave it alone. When the file does
+    /// not say, every name but the pad's own "Pad N" counts as typed.
+    fn has_typed_name(&self) -> bool {
+        self.name_typed
+            .unwrap_or_else(|| self.name != own_name(self.slot))
+    }
 }
 
 /// Metadata for all pads.
@@ -159,11 +174,27 @@ impl PadsStore {
         }
     }
 
-    /// Updates metadata for an imported or saved filled slot.
-    pub fn set_filled_defaults(&mut self, slot: usize, name: impl Into<String>) {
+    /// Updates metadata for a pad that got a new sound, with the name that sound brings. A name the
+    /// person typed stays.
+    pub fn set_filled_defaults(&mut self, slot: usize, name: &str) {
         if let Some(metadata) = self.get_mut(slot) {
-            metadata.name = clean_name(name.into(), slot);
+            if !metadata.has_typed_name() {
+                metadata.name = clean_name(name, slot);
+                metadata.name_typed = Some(false);
+            }
             metadata.volume = metadata.volume.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Gives a pad the name the person typed. Nothing, or "Pad N", gives the name back: the next
+    /// sound brings its own again.
+    pub fn set_typed_name(&mut self, slot: usize, name: &str) {
+        if let Some(metadata) = self.get_mut(slot) {
+            let name = clean_name(name, slot);
+            if name != metadata.name {
+                metadata.name_typed = Some(name != own_name(slot));
+                metadata.name = name;
+            }
         }
     }
 
@@ -181,7 +212,7 @@ impl PadsStore {
                 Some(metadata) => metadata,
                 None => default_metadata(slot),
             };
-            metadata.name = clean_name(metadata.name, slot);
+            metadata.name = clean_name(&metadata.name, slot);
             metadata.volume = metadata.volume.clamp(0.0, 1.0);
             pads.push(metadata);
         }
@@ -192,18 +223,24 @@ impl PadsStore {
 fn default_metadata(slot: usize) -> PadMetadata {
     PadMetadata {
         slot,
-        name: format!("Pad {slot}"),
+        name: own_name(slot),
         volume: 1.0,
         hotkey: DEFAULT_PAD_HOTKEYS[slot - 1].map(str::to_string),
         play_mode: PlayModeSetting::default(),
         mute_mic: false,
+        name_typed: None,
     }
 }
 
-fn clean_name(name: String, slot: usize) -> String {
+/// What a pad is called when neither its sound nor the person names it.
+fn own_name(slot: usize) -> String {
+    format!("Pad {slot}")
+}
+
+fn clean_name(name: &str, slot: usize) -> String {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        format!("Pad {slot}")
+        own_name(slot)
     } else {
         trimmed.to_string()
     }
@@ -393,5 +430,24 @@ mod tests {
             bank.get(3).expect("bounds").expect("filled").mode,
             PlayMode::Loop
         );
+    }
+    #[test]
+    fn an_old_file_does_not_say_who_named_a_pad_so_only_pad_n_counts_as_automatic() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pads.json");
+        for file in [PADS_JSON_0_1_2, PADS_JSON_0_2_0] {
+            std::fs::write(&path, file).expect("write");
+            let mut store = PadsStore::load(&path).expect("load");
+            for slot in [2, 3] {
+                store.set_filled_defaults(slot, "horn");
+            }
+            assert_eq!(store.get(2).expect("slot").name, "Airhorn");
+            assert_eq!(store.get(3).expect("slot").name, "horn");
+
+            // A cleared pad has nothing of the person's left.
+            store.reset_slot(2);
+            store.set_filled_defaults(2, "horn");
+            assert_eq!(store.get(2).expect("slot").name, "horn");
+        }
     }
 }

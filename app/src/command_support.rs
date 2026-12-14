@@ -91,9 +91,8 @@ pub fn playback_from_session(session: &ringpad_core::actions::Session) -> Playba
 /// sound, and writes it to disk. Call it under the same session lock as the save, so nothing else
 /// writes the bare new pad to disk in between.
 ///
-/// The old name goes with the old sound. A clip has no name of its own, so the pad is called what it
-/// would be if it had been empty. A name the person typed goes too: `pads.json` does not say where
-/// a name came from.
+/// A name the person typed stays. Any other goes with the old sound: a clip has no name of its own,
+/// so the pad is called what it would be if it had been empty.
 pub fn finish_saved_pad(
     state: &AppState,
     session: &mut ringpad_core::actions::Session,
@@ -101,7 +100,25 @@ pub fn finish_saved_pad(
 ) -> Result<(), String> {
     {
         let mut store = state.pads_store.lock().map_err(lock_error)?;
-        store.set_filled_defaults(slot, format!("Pad {slot}"));
+        store.set_filled_defaults(slot, "");
+        store.apply_to_bank(&mut session.pads);
+    }
+    save_pad_metadata(state, &session.pads)
+}
+
+/// Gives a filled pad the name the person typed.
+pub fn rename_pad(
+    state: &AppState,
+    session: &mut ringpad_core::actions::Session,
+    slot: usize,
+    name: &str,
+) -> Result<(), String> {
+    if session.pads.get(slot).map_err(string_error)?.is_none() {
+        return Ok(());
+    }
+    {
+        let mut store = state.pads_store.lock().map_err(lock_error)?;
+        store.set_typed_name(slot, name);
         store.apply_to_bank(&mut session.pads);
     }
     save_pad_metadata(state, &session.pads)
@@ -227,17 +244,6 @@ pub fn slot_one_based(slot: usize) -> Result<usize, String> {
         Ok(slot + 1)
     } else {
         Err(format!("slot {slot} is out of range 0..=7"))
-    }
-}
-
-/// Cleans a pad name.
-#[must_use]
-pub fn clean_pad_name(name: String, slot: usize) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        format!("Pad {slot}")
-    } else {
-        trimmed.to_string()
     }
 }
 

@@ -55,11 +55,11 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `preview_clip()`
 - `send_clip()`: plays the clip (the last `grab_clip`) to the cable. Playing a pad or the test tone never replaces the clip, so `send_clip` and `save_clip_to_pad` still use it afterwards.
 - `stop_all()`
-- `save_clip_to_pad({ slot }) -> PadInfo`: over a filled pad the sound and the name change; its volume, hotkey, mode and `muteMic` stay. A clip has no name of its own, so the pad is called `Pad N`, as an empty pad would be, also when the person typed the old name: `pads.json` does not say where a name came from. There is no undo. The save hotkey does the same.
+- `save_clip_to_pad({ slot }) -> PadInfo`: over a filled pad the sound changes; its volume, hotkey, mode and `muteMic` stay, and so does a name the person typed. Any other name goes with the old sound: a clip has no name of its own, so the pad is called `Pad N`, as an empty pad would be. There is no undo. The save hotkey does the same.
 - `play_pad({ slot })`
-- `import_pad({ slot, path }) -> PadInfo`
+- `import_pad({ slot, path }) -> PadInfo`: the pad is called after the file, unless the person typed the name it has.
 - `pick_sound_file() -> string | null`: opens Windows' file picker for a WAV, MP3, OGG or FLAC file; `null` when it is closed without one. Clicking an empty pad with no clip calls it, then `import_pad`.
-- `rename_pad({ slot, name }) -> PadInfo`
+- `rename_pad({ slot, name }) -> PadInfo`: an empty name, or `Pad N`, gives the name back, so the next sound brings its own. `pads.json` keeps whether a name was typed in `nameTyped`; a file without it counts every name but `Pad N` as typed.
 - `set_pad_volume({ slot, volume }) -> PadInfo`: also changes the pad while it sounds, in every play mode. The new level is reached within 8 ms, as a ramp and not a jump, so a dragged slider does not click.
 - `set_pad_hotkey({ slot, hotkey }) -> PadInfo`
 - `set_pad_mode({ slot, mode }) -> PadInfo`: `mode` is `restart`, `overlap`, `stop` or `loop`. Stops the pad if it is playing, so a running loop is not left without a press to stop it.

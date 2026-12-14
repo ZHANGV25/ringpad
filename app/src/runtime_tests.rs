@@ -106,7 +106,7 @@ fn the_first_engine_starts_at_the_saved_levels() {
 
 /// The UI's fake engine is held to the same result (`fakePadModes.test.ts`).
 #[test]
-fn a_clip_saved_over_a_pad_takes_the_name_and_leaves_the_rest() {
+fn a_clip_saved_over_a_pad_replaces_the_sound_and_leaves_the_settings() {
     use ringpad_core::pads::PlayMode;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -114,7 +114,7 @@ fn a_clip_saved_over_a_pad_takes_the_name_and_leaves_the_rest() {
     let mut session = state.runtime.session.lock().expect("session");
     let clip = |level| ringpad_core::clip::clip_from_vec(vec![level; 8]);
     let pads = &mut session.pads;
-    pads.store(2, clip(0.1), "Airhorn").expect("store");
+    pads.store(2, clip(0.1), "Pad 2").expect("store");
     pads.set_volume(2, 0.3).expect("volume");
     pads.set_hotkey(2, Some("f5".to_string())).expect("hotkey");
     pads.set_mode(2, PlayMode::Loop).expect("mode");
@@ -126,7 +126,6 @@ fn a_clip_saved_over_a_pad_takes_the_name_and_leaves_the_rest() {
     // What both the command and the hotkey do next.
     crate::command_support::finish_saved_pad(&state, &mut session, 2).expect("finish");
 
-    // "Airhorn" was the old sound. A clip is called what it would be on an empty pad.
     let pad = session.pads.get(2).expect("slot").expect("pad");
     assert_eq!(pad.clip[0], 0.7);
     assert_eq!((pad.name.as_str(), pad.volume), ("Pad 2", 0.3));
@@ -294,4 +293,97 @@ fn every_setting_that_needs_a_restart_is_in_the_key() {
         );
         assert_ne!(key(&base, &listed), key(&next, &listed), "{what}");
     }
+}
+
+/// Pad 2 gets its name in one way or another, then a new sound.
+#[test]
+fn a_new_sound_takes_over_an_automatic_name_and_leaves_a_typed_one() {
+    type Name = fn(&AppState);
+    let names: [(&str, Name, bool); 6] = [
+        ("typed", |state| type_name(state, "Airhorn"), true),
+        (
+            "typed over a file's name",
+            |state| {
+                import(state, "boing");
+                type_name(state, "Airhorn");
+            },
+            true,
+        ),
+        ("a clip's", |_| (), false),
+        ("a file's", |state| import(state, "boing"), false),
+        (
+            "typed and emptied again",
+            |state| {
+                type_name(state, "Airhorn");
+                type_name(state, "  ");
+            },
+            false,
+        ),
+        (
+            "the automatic one, typed",
+            |state| {
+                type_name(state, "Airhorn");
+                type_name(state, "Pad 2");
+            },
+            false,
+        ),
+    ];
+    for (how, name, typed) in names {
+        for reopened in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut state = state_in(dir.path());
+            save_clip(&state);
+            name(&state);
+            if reopened {
+                let saved = PadsStore::load(&state.paths.pads_json).expect("load");
+                state = AppState::new(state.paths.clone(), Settings::default(), saved);
+            }
+            save_clip(&state);
+            let expected = if typed { "Airhorn" } else { "Pad 2" };
+            assert_eq!(
+                names_of_pad_2(&state),
+                [expected; 2],
+                "{how}, a clip, {reopened}"
+            );
+            import(&state, "horn");
+            let expected = if typed { "Airhorn" } else { "horn" };
+            assert_eq!(
+                names_of_pad_2(&state),
+                [expected; 2],
+                "{how}, a file, {reopened}"
+            );
+        }
+    }
+}
+
+fn type_name(state: &AppState, name: &str) {
+    let mut session = state.runtime.session.lock().expect("session");
+    crate::command_support::rename_pad(state, &mut session, 2, name).expect("rename");
+}
+
+fn save_clip(state: &AppState) {
+    let mut session = state.runtime.session.lock().expect("session");
+    let clip = ringpad_core::clip::clip_from_vec(vec![0.7; 480]);
+    session.handle.load_send_clip(clip).expect("load");
+    ringpad_core::actions::save_current_to_pad(&mut session, 2).expect("save");
+    crate::command_support::finish_saved_pad(state, &mut session, 2).expect("finish");
+}
+
+fn import(state: &AppState, name: &str) {
+    let file = state.paths.data_dir.join(format!("{name}.wav"));
+    ringpad_core::clip_files::save_wav(&[0.2; 4_800], 48_000, &file).expect("wav");
+    let mut session = state.runtime.session.lock().expect("session");
+    let mut store = state.pads_store.lock().expect("store");
+    let slots = &state.paths.slots_dir;
+    crate::import::import_pad_file(&file, 2, slots, &mut session.pads, &mut store, false)
+        .expect("import");
+    store.save(&state.paths.pads_json).expect("save");
+}
+
+/// On the board, and in the file.
+fn names_of_pad_2(state: &AppState) -> [String; 2] {
+    let session = state.runtime.session.lock().expect("session");
+    let pad = session.pads.get(2).expect("slot").expect("pad");
+    let saved = PadsStore::load(&state.paths.pads_json).expect("load");
+    [pad.name.clone(), saved.get(2).expect("slot").name.clone()]
 }

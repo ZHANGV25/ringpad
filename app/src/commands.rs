@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt as _;
 
 use crate::command_support::{
-    apply_autostart, apply_live_settings, clean_pad_name, emit, lock_error, needs_audio_restart,
+    self, apply_autostart, apply_live_settings, emit, lock_error, needs_audio_restart,
     next_clip_id, pad_by_slot, set_status, slot_one_based, string_error, virtual_capture_hint,
 };
 use crate::dto::{self, AudioApp, ClipInfo, DeviceInfo, MicUser, PadInfo, Snapshot};
@@ -315,11 +315,7 @@ pub async fn rename_pad(
     let one = slot_one_based(slot)?;
     {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        session
-            .pads
-            .rename(one, clean_pad_name(name, one))
-            .map_err(string_error)?;
-        save_pad_metadata(&state, &session.pads)?;
+        command_support::rename_pad(&state, &mut session, one, &name)?;
     }
     emit_pads(&app, &state)?;
     pad_by_slot(&state, one)

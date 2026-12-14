@@ -123,25 +123,39 @@ describe('fake engine play modes', () => {
     api.dispose()
   })
 
-  it('gives a pad the name of its new sound, and keeps the rest', async () => {
+  it('keeps a typed name and the pad’s settings under a new sound', async () => {
     const api = await board()
     await api.renamePad({ slot: 1, name: 'Airhorn' })
     await api.setPadVolume({ slot: 1, volume: 0.3 })
     await api.setPadHotkey({ slot: 1, hotkey: 'f5' })
     await api.setPadMode({ slot: 1, mode: 'loop' })
     await api.setPadMuteMic({ slot: 1, muteMic: true })
-    const kept = { slot: 1, volume: 0.3, hotkey: 'f5', mode: 'loop', muteMic: true }
+    const kept = { slot: 1, name: 'Airhorn', volume: 0.3, hotkey: 'f5', mode: 'loop', muteMic: true }
 
     await api.updateSettings({ patch: { grabSeconds: 9 } })
     await api.grabClip()
-    // A clip is called what it would be on an empty pad.
-    expect(await api.saveClipToPad({ slot: 1 })).toMatchObject({ ...kept, name: 'Pad 2', seconds: 9 })
-    expect((await api.getSnapshot()).pads[1]).toMatchObject({ ...kept, name: 'Pad 2', seconds: 9 })
-    expect(await api.importPad({ slot: 1, path: 'C:/Sounds/horn.mp3' })).toMatchObject({ ...kept, name: 'horn', seconds: 2.8 })
+    expect(await api.saveClipToPad({ slot: 1 })).toMatchObject({ ...kept, seconds: 9 })
+    expect((await api.getSnapshot()).pads[1]).toMatchObject({ ...kept, seconds: 9 })
+    expect(await api.importPad({ slot: 1, path: 'C:/Sounds/horn.mp3' })).toMatchObject({ ...kept, seconds: 2.8 })
 
     // A cleared pad starts fresh.
     await api.clearPad({ slot: 1 })
     expect(await api.saveClipToPad({ slot: 1 })).toMatchObject({ name: 'Pad 2', hotkey: 'f2', mode: 'restart', muteMic: false })
+    expect((await api.importPad({ slot: 1, path: 'C:/Sounds/horn.mp3' })).name).toBe('horn')
+    api.dispose()
+  })
+
+  it('replaces a name nobody typed', async () => {
+    const api = await board()
+    const horn = { slot: 1, path: 'C:/Sounds/horn.mp3' }
+    expect((await api.importPad(horn)).name).toBe('horn')
+    expect((await api.saveClipToPad({ slot: 1 })).name).toBe('Pad 2')
+    // Typed, and then taken back: emptied, or the automatic name typed out.
+    for (const name of ['  ', 'Pad 2']) {
+      await api.renamePad({ slot: 1, name: 'Airhorn' })
+      await api.renamePad({ slot: 1, name })
+      expect((await api.importPad(horn)).name).toBe('horn')
+    }
     api.dispose()
   })
 
