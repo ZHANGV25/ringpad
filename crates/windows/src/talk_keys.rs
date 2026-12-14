@@ -235,6 +235,10 @@ impl KeyOutput for KeyPresser {
     fn recently_sent(&self, _key: &str) -> bool {
         false
     }
+
+    fn is_down(&self, _key: &str) -> Option<bool> {
+        None
+    }
 }
 
 #[cfg(test)]
