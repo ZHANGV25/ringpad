@@ -108,7 +108,9 @@ const ENDED_UNEXPECTEDLY: &str = "Audio stopped unexpectedly";
 struct OnAir {
     running: Arc<AtomicBool>,
     reason: Arc<Mutex<Option<String>>>,
-    why: String,
+    /// `None` until it ends in an orderly way. The words for that case are up to whoever asks:
+    /// writing them down here would allocate on the audio thread.
+    why: Option<String>,
 }
 
 impl OnAir {
@@ -117,12 +119,12 @@ impl OnAir {
         Self {
             running,
             reason,
-            why: ENDED_UNEXPECTEDLY.to_string(),
+            why: None,
         }
     }
 
     fn end(mut self, why: String) {
-        self.why = why;
+        self.why = Some(why);
     }
 }
 
@@ -130,7 +132,7 @@ impl Drop for OnAir {
     fn drop(&mut self) {
         // The reason first: whoever sees the flag down reads it next.
         if let Ok(mut reason) = self.reason.lock() {
-            *reason = Some(std::mem::take(&mut self.why));
+            *reason = self.why.take();
         }
         self.running.store(false, Ordering::Release);
     }
@@ -220,7 +222,53 @@ fn start_platform(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
     use std::thread;
+
+    thread_local! {
+        static MEMORY_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts what each thread allocates and frees.
+    struct Counting;
+
+    fn count() {
+        let _ = MEMORY_CALLS.try_with(|calls| calls.set(calls.get() + 1));
+    }
+
+    // SAFETY: every call goes straight to the system allocator with the arguments it came with.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count();
+            System.alloc(layout)
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            count();
+            System.dealloc(pointer, layout);
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    fn memory_calls(work: impl FnOnce()) -> usize {
+        let before = MEMORY_CALLS.with(Cell::get);
+        work();
+        MEMORY_CALLS.with(Cell::get) - before
+    }
+
+    /// Either can wait on a lock, and the streams already run when the audio thread begins.
+    #[test]
+    fn the_guard_never_allocates_or_frees_on_the_audio_thread() {
+        assert!(memory_calls(|| drop(vec![1_u8; 64])) >= 2, "it counts");
+        let running = Arc::new(AtomicBool::new(false));
+        let reason = Arc::new(Mutex::new(None));
+        let (flag, why) = (Arc::clone(&running), Arc::clone(&reason));
+        assert_eq!(memory_calls(|| drop(OnAir::begin(flag, why))), 0);
+        assert!(!running.load(Ordering::Acquire), "it ended");
+    }
 
     /// A service around a stand-in for the audio thread, once that thread has ended.
     fn ended(body: impl FnOnce(OnAir) + Send + 'static) -> AudioService {
