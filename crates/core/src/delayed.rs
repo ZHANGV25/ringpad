@@ -9,6 +9,10 @@
 //! - Threads wake in any order, but plays start in the order they were asked for: the first to wake
 //!   also starts what was asked for before it.
 //! - A play that cuts every other sound cancels what waits instead of starting it only to cut it.
+//! - A play keeps the sound it was asked for. The next clip, or a new sound on the pad, has not been
+//!   checked by anyone when it starts.
+
+use crate::clip::Clip;
 
 /// What a press starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,25 +26,39 @@ pub enum Sound {
 /// One play that was asked for, see [`crate::actions::ask`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AskedPlay {
-    pub(crate) sound: Sound,
+    sound: Sound,
     number: u64,
 }
 
+/// A play that has not started.
+#[derive(Clone)]
+pub(crate) struct Waiting {
+    asked: AskedPlay,
+    /// What was loaded, or on the pad, when it was asked for.
+    pub(crate) clip: Clip,
+}
+
+impl Waiting {
+    pub(crate) fn sound(&self) -> Sound {
+        self.asked.sound
+    }
+}
+
 /// The plays asked for that have not started, oldest first.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct AskedPlays {
     count: u64,
-    waiting: Vec<AskedPlay>,
+    waiting: Vec<Waiting>,
 }
 
 impl AskedPlays {
-    pub(crate) fn ask(&mut self, sound: Sound) -> AskedPlay {
+    pub(crate) fn ask(&mut self, sound: Sound, clip: Clip) -> AskedPlay {
         self.count += 1;
         let asked = AskedPlay {
             sound,
             number: self.count,
         };
-        self.waiting.push(asked);
+        self.waiting.push(Waiting { asked, clip });
         asked
     }
 
@@ -53,14 +71,15 @@ impl AskedPlays {
     pub(crate) fn cancel_pad(&mut self, slot: usize) -> bool {
         let before = self.waiting.len();
         self.waiting
-            .retain(|waiting| waiting.sound != Sound::Pad(slot));
+            .retain(|waiting| waiting.sound() != Sound::Pad(slot));
         self.waiting.len() < before
     }
 
     /// Takes out `asked` and all that was asked for before it, in order. Empty when it was
     /// cancelled, or started along with a later one.
-    pub(crate) fn take_up_to(&mut self, asked: AskedPlay) -> Vec<AskedPlay> {
-        match self.waiting.iter().position(|waiting| *waiting == asked) {
+    pub(crate) fn take_up_to(&mut self, asked: AskedPlay) -> Vec<Waiting> {
+        let mut waiting = self.waiting.iter();
+        match waiting.position(|waiting| waiting.asked == asked) {
             Some(last) => self.waiting.drain(..=last).collect(),
             None => Vec::new(),
         }

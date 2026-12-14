@@ -1,6 +1,7 @@
 //! Control-thread actions for clipping, sending, stopping, and pads.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -206,6 +207,17 @@ pub fn send_last(session: &mut Session) -> Result<ActionEvent, ActionError> {
     Ok(ActionEvent::SendingClip)
 }
 
+/// Sends `clip`, which was loaded when the person asked. When another one is loaded by now, that one
+/// stays loaded, and its preview plays on.
+fn send_asked(session: &mut Session, clip: Clip) -> Result<ActionEvent, ActionError> {
+    if Arc::ptr_eq(&clip, &session.handle.current_send_clip()) {
+        return send_last(session);
+    }
+    session.handle.play_send_clip(clip)?;
+    session.playing_pad = None;
+    Ok(ActionEvent::SendingClip)
+}
+
 /// Plays a sound that is neither the clip nor a pad (the test tone), alone. The clip stays loaded.
 pub fn play_tone(session: &mut Session, tone: Clip) -> Result<(), ActionError> {
     session.handle.play_send_clip(tone)?;
@@ -223,12 +235,17 @@ pub fn ask(session: &mut Session, sound: Sound) -> Option<AskedPlay> {
     if session.handle.audio_stopped() {
         return None;
     }
-    let mode = match sound {
-        Sound::Clip if session.handle.current_send_clip().is_empty() => return None,
+    let (mode, clip) = match sound {
         // The clip plays alone, as a pad in this mode does.
-        Sound::Clip => PlayMode::Restart,
-        Sound::Pad(slot) => session.pads.get(slot).ok()?.map(|pad| pad.mode)?,
+        Sound::Clip => (PlayMode::Restart, session.handle.current_send_clip()),
+        Sound::Pad(slot) => {
+            let pad = session.pads.get(slot).ok()??;
+            (pad.mode, Arc::clone(&pad.clip))
+        }
     };
+    if sound == Sound::Clip && clip.is_empty() {
+        return None;
+    }
     match (sound, mode) {
         (_, PlayMode::Restart) => session.asked.cancel_all(),
         (Sound::Pad(slot), PlayMode::Stop | PlayMode::Loop) => {
@@ -242,17 +259,18 @@ pub fn ask(session: &mut Session, sound: Sound) -> Option<AskedPlay> {
         }
         _ => {}
     }
-    Some(session.asked.ask(sound))
+    Some(session.asked.ask(sound, clip))
 }
 
-/// Starts a play from [`ask`], and before it whatever was asked for earlier and still waits. Does
-/// nothing when it was cancelled since, or started along with a later one.
+/// Starts a play from [`ask`] with the sound it was asked for, and before it whatever was asked for
+/// earlier and still waits. Does nothing when it was cancelled since, or started along with a later
+/// one.
 pub fn play_asked(session: &mut Session, asked: AskedPlay) -> Result<ActionEvent, ActionError> {
     let mut result = Ok(ActionEvent::Cancelled);
     for play in session.asked.take_up_to(asked) {
-        let event = match play.sound {
-            Sound::Clip => send_last(session),
-            Sound::Pad(slot) => play_pad(session, slot),
+        let event = match play.sound() {
+            Sound::Clip => send_asked(session, play.clip),
+            Sound::Pad(slot) => start_pad(session, slot, Some(play.clip)),
         };
         // One that fails does not keep the next from starting, and is not hidden by it either.
         if result.is_ok() {
@@ -306,13 +324,25 @@ pub fn save_current_to_pad(session: &mut Session, slot: usize) -> Result<ActionE
 /// Plays a pad at its stored volume, the way its [`PlayMode`] says. A pad that stops on a second
 /// press, or loops, is stopped when it is already playing.
 pub fn play_pad(session: &mut Session, slot: usize) -> Result<ActionEvent, ActionError> {
-    let Some((mode, sound)) = session
+    start_pad(session, slot, None)
+}
+
+/// [`play_pad`], with the sound the pad had when it was pressed if that was a moment ago.
+fn start_pad(
+    session: &mut Session,
+    slot: usize,
+    asked: Option<Clip>,
+) -> Result<ActionEvent, ActionError> {
+    let Some((mode, mut sound)) = session
         .pads
         .get(slot)?
         .map(|pad| (pad.mode, PadSound::from(pad)))
     else {
         return Ok(ActionEvent::EmptyPad { slot });
     };
+    if let Some(clip) = asked {
+        sound.clip = clip;
+    }
     if mode != PlayMode::Restart {
         let toggles = matches!(mode, PlayMode::Stop | PlayMode::Loop);
         if toggles && session.handle.pad_voice_playing(slot) {

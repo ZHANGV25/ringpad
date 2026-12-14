@@ -5,7 +5,8 @@ mod common;
 
 use common::{clip, BLOCK};
 use ringpad_core::actions::{
-    ask, clear_pad, play_asked, play_pad, set_pad_mode, stop_all, ActionError, ActionEvent, Session,
+    ask, clear_pad, play_asked, play_pad, save_current_to_pad, set_pad_mode, stop_all, ActionError,
+    ActionEvent, Session,
 };
 use ringpad_core::delayed::Sound;
 use ringpad_core::engine::{Engine, EngineConfig};
@@ -247,4 +248,63 @@ fn a_press_with_nothing_to_play_cancels_nothing() {
     assert!(ask(&mut session, Sound::Pad(9)).is_none(), "an empty pad");
     play_asked(&mut session, asked).expect("play");
     assert_heard(&mut engine, MIC + 0.4, "pad 4");
+}
+
+/// Clip is pressed again before the sent one has started. Nobody has checked the new one yet.
+#[test]
+fn send_sends_the_clip_that_was_loaded_when_it_was_pressed() {
+    let (mut engine, mut session) = board();
+    let asked = ask(&mut session, Sound::Clip).expect("audio runs");
+    let newer = clip(&vec![0.0625; BLOCK * 100]);
+    session
+        .handle
+        .load_send_clip(newer.clone())
+        .expect("load the newer one");
+    session.handle.play_preview_clip(newer).expect("preview");
+    let event = play_asked(&mut session, asked).expect("play");
+    assert_eq!(event, ActionEvent::SendingClip);
+    assert_heard(&mut engine, MIC + CLIP, "the clip that was sent");
+    engine.render_headphones(&mut [0.0; BLOCK]);
+    assert!(
+        session.handle.previewing(),
+        "the newer one is still checked"
+    );
+    // The newer one is the loaded one, for the next press.
+    let asked = ask(&mut session, Sound::Clip).expect("audio runs");
+    play_asked(&mut session, asked).expect("play");
+    assert_heard(&mut engine, MIC + 0.0625, "the newer clip");
+}
+
+/// A clip is saved, or a file added, over a pad that was just pressed.
+#[test]
+fn a_pad_plays_the_sound_it_had_when_it_was_pressed() {
+    for (slot, mode, sound) in [(3, PlayMode::Restart, 0.2), (5, PlayMode::Overlap, 0.0625)] {
+        let (mut engine, mut session) = mixed_board();
+        let asked = ask(&mut session, Sound::Pad(slot)).expect("audio runs");
+        let newer = clip(&vec![0.4; BLOCK * 100]);
+        session.pads.store(slot, newer, "new").expect("store");
+        session.pads.set_mode(slot, mode).expect("mode");
+        // The pad itself stays, so a volume set by now counts.
+        session.pads.set_volume(slot, 0.5).expect("volume");
+        play_asked(&mut session, asked).expect("play");
+        let what = format!("{mode:?}");
+        assert_heard(&mut engine, MIC + sound * 0.5, &what);
+        stop_all(&mut session).expect("stop");
+        let asked = ask(&mut session, Sound::Pad(slot)).expect("audio runs");
+        play_asked(&mut session, asked).expect("play");
+        assert_heard(&mut engine, MIC + 0.4 * 0.5, &what);
+    }
+}
+
+/// Save does not wait for the talk key, so no other clip can get in between.
+#[test]
+fn save_stores_the_clip_that_is_loaded_when_it_is_pressed() {
+    let (_engine, mut session) = board();
+    let loaded = session.handle.current_send_clip();
+    ask(&mut session, Sound::Clip).expect("audio runs");
+    save_current_to_pad(&mut session, 3).expect("save");
+    let newer = clip(&[0.0625; BLOCK]);
+    session.handle.load_send_clip(newer).expect("load");
+    let pad = session.pads.get(3).expect("a slot").expect("filled");
+    assert_eq!(pad.clip, loaded);
 }
