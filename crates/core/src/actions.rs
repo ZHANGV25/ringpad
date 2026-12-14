@@ -214,21 +214,52 @@ pub fn play_tone(session: &mut Session, tone: Clip) -> Result<(), ActionError> {
 }
 
 /// Notes that `sound` was asked for now, to start it with [`play_asked`] a moment later. A stop, a
-/// restart of the audio, or clearing the pad or changing its mode before then cancels it. `None`
-/// with audio stopped: there is nothing to play it.
+/// restart of the audio, or clearing the pad or changing its mode before then cancels it.
+///
+/// `None` when there is nothing to start: audio is stopped, there is no such sound, or this is the
+/// second press of a pad that a second press stops. That one is done here, whether the pad sounds or
+/// still waits.
 pub fn ask(session: &mut Session, sound: Sound) -> Option<AskedPlay> {
-    (!session.handle.audio_stopped()).then(|| session.asked.ask(sound))
+    if session.handle.audio_stopped() {
+        return None;
+    }
+    let mode = match sound {
+        Sound::Clip if session.handle.current_send_clip().is_empty() => return None,
+        // The clip plays alone, as a pad in this mode does.
+        Sound::Clip => PlayMode::Restart,
+        Sound::Pad(slot) => session.pads.get(slot).ok()?.map(|pad| pad.mode)?,
+    };
+    match (sound, mode) {
+        (_, PlayMode::Restart) => session.asked.cancel_all(),
+        (Sound::Pad(slot), PlayMode::Stop | PlayMode::Loop) => {
+            if session.asked.cancel_pad(slot) {
+                return None;
+            }
+            if session.handle.pad_voice_playing(slot) {
+                session.handle.stop_pad(slot);
+                return None;
+            }
+        }
+        _ => {}
+    }
+    Some(session.asked.ask(sound))
 }
 
-/// Starts a play from [`ask`], unless it was cancelled since.
+/// Starts a play from [`ask`], and before it whatever was asked for earlier and still waits. Does
+/// nothing when it was cancelled since, or started along with a later one.
 pub fn play_asked(session: &mut Session, asked: AskedPlay) -> Result<ActionEvent, ActionError> {
-    if !session.asked.stands(asked) {
-        return Ok(ActionEvent::Cancelled);
+    let mut result = Ok(ActionEvent::Cancelled);
+    for play in session.asked.take_up_to(asked) {
+        let event = match play.sound {
+            Sound::Clip => send_last(session),
+            Sound::Pad(slot) => play_pad(session, slot),
+        };
+        // One that fails does not keep the next from starting, and is not hidden by it either.
+        if result.is_ok() {
+            result = event;
+        }
     }
-    match asked.sound {
-        Sound::Clip => send_last(session),
-        Sound::Pad(slot) => play_pad(session, slot),
-    }
+    result
 }
 
 /// Toggles save-arm state.

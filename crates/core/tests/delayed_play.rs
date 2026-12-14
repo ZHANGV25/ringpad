@@ -139,3 +139,112 @@ fn with_audio_stopped_there_is_no_play_to_wait_for() {
     // As before, the press itself is no error.
     play_pad(&mut session, 1).expect("play");
 }
+
+/// Pads 3 and 4 play alone, pad 5 over others. Pads 1 and 2 loop and mute the mic. All that sounds
+/// together stays below full scale, so the limiter never touches what is measured.
+fn mixed_board() -> (Engine, Session) {
+    let (engine, mut session) = board();
+    for (slot, level, mode) in [
+        (3, 0.2, PlayMode::Restart),
+        (4, 0.4, PlayMode::Restart),
+        (5, 0.0625, PlayMode::Overlap),
+    ] {
+        let sound = clip(&vec![level; BLOCK * 100]);
+        session.pads.store(slot, sound, "pad").expect("store");
+        session.pads.set_mode(slot, mode).expect("mode");
+    }
+    (engine, session)
+}
+
+/// Presses `first` and then `second` while the talk key goes down. Their threads wake in either
+/// order, and the audio runs on in between.
+fn press_both(first: usize, second: usize, expected: f32, what: &str) {
+    for second_wakes_first in [false, true] {
+        let (mut engine, mut session) = mixed_board();
+        let mut waiting: Vec<_> = [first, second]
+            .into_iter()
+            .filter_map(|slot| ask(&mut session, Sound::Pad(slot)))
+            .collect();
+        if second_wakes_first {
+            waiting.reverse();
+        }
+        for asked in waiting {
+            play_asked(&mut session, asked).expect("play");
+            heard(&mut engine, 3);
+        }
+        let what = format!("{what}, second wakes first: {second_wakes_first}");
+        assert_heard(&mut engine, expected, &what);
+    }
+}
+
+#[test]
+fn of_two_pads_that_play_alone_the_last_one_pressed_plays() {
+    press_both(3, 4, MIC + 0.4, "3 then 4");
+    press_both(4, 3, MIC + 0.2, "4 then 3");
+    press_both(3, 3, MIC + 0.2, "3 twice");
+}
+
+#[test]
+fn a_loop_pressed_twice_before_it_starts_is_never_heard() {
+    let (mut engine, mut session) = mixed_board();
+    let waiting = [(); 2].map(|()| ask(&mut session, Sound::Pad(1)));
+    for asked in waiting.into_iter().flatten() {
+        play_asked(&mut session, asked).expect("play");
+        assert_heard(&mut engine, MIC, "a loop twice");
+    }
+    // The two presses are settled: the next one starts it.
+    let asked = ask(&mut session, Sound::Pad(1)).expect("a start");
+    play_asked(&mut session, asked).expect("play");
+    assert_heard(&mut engine, PAD, "a third press");
+}
+
+#[test]
+fn a_pad_over_others_is_not_cut_by_the_one_pressed_before_it() {
+    press_both(3, 5, MIC + 0.2 + 0.0625, "alone, then over it");
+    press_both(5, 3, MIC + 0.2, "over others, then alone");
+    press_both(3, 1, PAD + 0.2, "alone, then a loop");
+    press_both(1, 5, PAD + 0.0625, "a loop, then over it");
+    press_both(5, 5, MIC + 0.0625 * 2.0, "two copies");
+}
+
+#[test]
+fn the_clip_and_a_pad_that_plays_alone_replace_each_other() {
+    for (sounds, expected) in [
+        ([Sound::Clip, Sound::Pad(3)], MIC + 0.2),
+        ([Sound::Pad(3), Sound::Clip], MIC + CLIP),
+    ] {
+        let (mut engine, mut session) = mixed_board();
+        let waiting = sounds.map(|sound| ask(&mut session, sound));
+        for asked in waiting.into_iter().flatten().rev() {
+            play_asked(&mut session, asked).expect("play");
+            heard(&mut engine, 3);
+        }
+        assert_heard(&mut engine, expected, &format!("{sounds:?}"));
+    }
+}
+
+/// Nothing starts, so there is nothing to hold the talk key for.
+#[test]
+fn a_press_that_stops_a_loop_does_so_at_once() {
+    let (mut engine, mut session) = mixed_board();
+    let asked = ask(&mut session, Sound::Pad(1)).expect("a start");
+    play_asked(&mut session, asked).expect("play");
+    assert_heard(&mut engine, PAD, "it loops");
+    assert!(ask(&mut session, Sound::Pad(1)).is_none());
+    assert_heard(&mut engine, MIC, "it stopped");
+    // And the next press starts it again.
+    let asked = ask(&mut session, Sound::Pad(1)).expect("a start");
+    play_asked(&mut session, asked).expect("play");
+    assert_heard(&mut engine, PAD, "it loops again");
+}
+
+#[test]
+fn a_press_with_nothing_to_play_cancels_nothing() {
+    let (mut engine, mut session) = mixed_board();
+    session.handle.load_send_clip(clip(&[])).expect("unload");
+    let asked = ask(&mut session, Sound::Pad(4)).expect("a start");
+    assert!(ask(&mut session, Sound::Clip).is_none(), "no clip");
+    assert!(ask(&mut session, Sound::Pad(9)).is_none(), "an empty pad");
+    play_asked(&mut session, asked).expect("play");
+    assert_heard(&mut engine, MIC + 0.4, "pad 4");
+}

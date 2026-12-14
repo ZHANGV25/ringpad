@@ -40,6 +40,8 @@ pub struct Talk {
     config: TalkConfig,
     talk_down: bool,
     toggled: bool,
+    /// When the game has had the keys for the whole lead.
+    lead_until: Option<f64>,
     pending_until: Option<f64>,
     tail_until: Option<f64>,
 }
@@ -52,6 +54,7 @@ impl Talk {
             config,
             talk_down: false,
             toggled: false,
+            lead_until: None,
             pending_until: None,
             tail_until: None,
         }
@@ -83,6 +86,7 @@ impl Talk {
     pub fn stop(&mut self) {
         self.talk_down = false;
         self.toggled = false;
+        self.lead_until = None;
         self.pending_until = None;
         self.tail_until = None;
     }
@@ -97,15 +101,18 @@ impl Talk {
         }
     }
 
-    /// Records an about-to-start clip or pad and returns required lead time.
+    /// Records an about-to-start clip or pad and returns required lead time. One asked for while the
+    /// lead of another runs waits for the rest of it.
     pub fn clip_requested(&mut self, now: f64, keys_allowed: bool) -> f64 {
         if self.config.press_mode == PressMode::Off || !keys_allowed {
             return 0.0;
         }
         let wait = if self.keys_wanted_at(now, false, keys_allowed) {
-            0.0
+            self.lead_until.map_or(0.0, |until| (until - now).max(0.0))
         } else {
-            self.config.lead_seconds.max(0.0)
+            let lead = self.config.lead_seconds.max(0.0);
+            self.lead_until = Some(now + lead);
+            lead
         };
         self.pending_until = Some(now + wait + 0.25);
         wait
@@ -208,7 +215,22 @@ mod tests {
         let mut talk = Talk::new(config(MicMode::Open, PressMode::Clips));
         assert_eq!(talk.clip_requested(1.0, true), 0.1);
         assert!(talk.want_keys(1.0, false, true));
-        assert_eq!(talk.clip_requested(1.05, true), 0.0);
+        assert_eq!(talk.clip_requested(1.15, true), 0.0);
+    }
+
+    #[test]
+    fn a_second_clip_waits_for_the_rest_of_the_lead() {
+        let mut talk = Talk::new(config(MicMode::Open, PressMode::Clips));
+        assert_eq!(talk.clip_requested(1.0, true), 0.1);
+        assert!(talk.want_keys(1.0, false, true));
+        assert!((talk.clip_requested(1.04, true) - 0.06).abs() < 1e-9);
+        assert!((talk.clip_requested(1.09, true) - 0.01).abs() < 1e-9);
+        assert_eq!(talk.clip_requested(1.1, true), 0.0);
+        assert_eq!(talk.clip_requested(1.2, true), 0.0);
+        // A stop lets go of the key, so the next clip waits for all of it again.
+        assert!((talk.clip_requested(1.2, true)).abs() < 1e-9);
+        talk.stop();
+        assert_eq!(talk.clip_requested(1.21, true), 0.1);
     }
 
     #[test]

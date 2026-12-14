@@ -373,10 +373,12 @@ mod tests {
     }
 
     #[test]
-    fn lead_is_zero_when_already_holding() {
+    fn lead_is_zero_once_the_keys_were_held_for_all_of_it() {
         let (mut talk, _fake, _dir) = controller(settings());
         assert_eq!(talk.before_clip(1.0).0, Duration::from_millis(100));
-        assert_eq!(talk.before_clip(1.01).0, Duration::ZERO);
+        let rest = talk.before_clip(1.01).0.as_secs_f64();
+        assert!((rest - 0.09).abs() < 1e-6, "{rest}");
+        assert_eq!(talk.before_clip(1.11).0, Duration::ZERO);
     }
 
     #[test]

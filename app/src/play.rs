@@ -1,7 +1,7 @@
 //! Starts the clip or a pad, for a click and for a hotkey.
 //!
 //! When Ringpad presses the game's talk key, the key goes down first and the sound follows a moment
-//! later on a thread of its own. A stop in that moment cancels it (`ringpad_core::delayed`).
+//! later on a thread of its own. `ringpad_core::delayed` keeps those in order.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -22,10 +22,11 @@ struct Begun {
     wait: Duration,
 }
 
-/// Plays `sound`, after the talk key when that is on. With audio stopped it does nothing: the
-/// status says why it is quiet.
+/// Plays `sound`, after the talk key when that is on, or stops a pad that a second press stops. With
+/// audio stopped it does nothing: the status says why it is quiet.
 pub fn play(app: &AppHandle, state: &AppState, sound: Sound) -> Result<(), String> {
     let Some(Begun { asked, wait }) = begin(state, sound, |talk| emit_talk(app, talk))? else {
+        emit_playback(app, state);
         return Ok(());
     };
     if wait.is_zero() {
@@ -33,23 +34,27 @@ pub fn play(app: &AppHandle, state: &AppState, sound: Sound) -> Result<(), Strin
         emit_playback(app, state);
         return Ok(());
     }
-    let app = app.clone();
-    std::thread::Builder::new()
+    let thread_app = app.clone();
+    let thread = std::thread::Builder::new()
         .name("ringpad-talk-play".to_string())
         .spawn(move || {
             std::thread::sleep(wait);
-            let state = app.state::<AppState>();
+            let state = thread_app.state::<AppState>();
             if let Err(error) = start(&state.runtime.session, asked) {
-                emit_error(&app, error);
+                emit_error(&thread_app, error);
             }
-            emit_playback(&app, state.inner());
-        })
-        .map(|_thread| ())
-        .map_err(string_error)
+            emit_playback(&thread_app, state.inner());
+        });
+    if thread.is_err() {
+        // Now and without the lead, or it would wait for the next press to start it.
+        start(&state.runtime.session, asked)?;
+        emit_playback(app, state);
+    }
+    Ok(())
 }
 
-/// Notes the play, then presses the talk key and has `tell` pass that on. `None` when there is
-/// nothing to play it.
+/// Notes the play, then presses the talk key and has `tell` pass that on. `None` when nothing is to
+/// start, see [`actions::ask`].
 fn begin(
     state: &AppState,
     sound: Sound,
@@ -172,6 +177,32 @@ mod tests {
             begin(&state, Sound::Clip, |_| ()).err().as_deref(),
             Some("No clip yet")
         );
+    }
+
+    #[test]
+    fn a_second_press_during_the_lead_has_the_last_word() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (state, engine) = pressing(dir.path(), true);
+        let mut engine = engine.expect("audio runs");
+        {
+            let mut session = state.runtime.session.lock().expect("session");
+            let sound = clip_from_vec(vec![0.2; 48_000]);
+            session.pads.store(2, sound, "pad").expect("store");
+        }
+        let press = |slot| {
+            begin(&state, Sound::Pad(slot), |_| ())
+                .expect("begin")
+                .expect("plays")
+        };
+        let (first, second) = (press(1), press(2));
+        // The key went down for the first one, and the game needs all of the lead.
+        assert!(second.wait > Duration::ZERO && second.wait <= first.wait);
+        for begun in [second, first] {
+            start(&state.runtime.session, begun.asked).expect("start");
+            engine.render_virtual_mic(&mut [0.0; 480]);
+        }
+        let session = state.runtime.session.lock().expect("session");
+        assert_eq!(session.playing_pad, Some(2));
     }
 
     #[test]
