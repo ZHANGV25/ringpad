@@ -562,11 +562,9 @@ impl Engine {
 
 /// Hands a clip the audio thread is done with to the control thread, which frees it. When the
 /// queue is full the clip waits in `overflow`; with that full too it is leaked rather than freed
-/// here, because freeing may block.
+/// here, because freeing may block. An empty clip goes the same way: it has no samples, but its
+/// reference count is on the heap.
 fn retire_into(retired: &mut Producer<Clip>, overflow: &mut [Option<Clip>], clip: Clip) {
-    if clip.is_empty() {
-        return;
-    }
     match retired.push(clip) {
         Ok(()) => {}
         Err(PushError::Full(clip)) => {

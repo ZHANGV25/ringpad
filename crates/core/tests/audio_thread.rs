@@ -8,7 +8,8 @@ use std::cell::Cell;
 
 use common::{clip, BLOCK};
 use ringpad_core::actions::{
-    play_pad, set_pad_mode, set_pad_mute_mic, set_pad_volume, stop_all, Session,
+    play_pad, play_tone, send_last, set_pad_mode, set_pad_mute_mic, set_pad_volume, stop_all,
+    Session,
 };
 use ringpad_core::engine::{Engine, EngineConfig};
 use ringpad_core::pads::PlayMode;
@@ -100,4 +101,48 @@ fn pad_changes_never_allocate_or_free_on_the_audio_thread() {
         assert_eq!(calls, 0, "turn {turn}");
         session.handle.collect_garbage();
     }
+}
+
+type Step = (&'static str, fn(&mut Session));
+
+/// A new engine starts with empty clips in its players. Whatever replaces them first must not free
+/// them on the audio thread either.
+#[test]
+fn the_first_sounds_on_a_new_engine_never_allocate_or_free_on_the_audio_thread() {
+    const LOAD: Step = ("load a clip", |session| {
+        session.handle.load_send_clip(sound()).expect("load");
+    });
+    const PAD: Step = ("play a Restart pad", |session| {
+        play_pad(session, 1).expect("play");
+    });
+    const SEND: Step = ("send the clip", |session| {
+        send_last(session).expect("send");
+    });
+    const PREVIEW: Step = ("preview a clip", |session| {
+        session.handle.play_preview_clip(sound()).expect("preview");
+    });
+    const TONE: Step = ("play the test tone", |session| {
+        play_tone(session, sound()).expect("tone");
+    });
+    for steps in [
+        [LOAD, PAD, SEND, PREVIEW, TONE],
+        [PAD, LOAD, PREVIEW, SEND, TONE],
+        [TONE, PREVIEW, LOAD, SEND, PAD],
+    ] {
+        let (mut engine, handle) = Engine::new(EngineConfig::new(RATE, RATE, Some(RATE), RATE));
+        let mut session = Session::new(handle);
+        session.pads.store(1, sound(), "pad").expect("store");
+        let mic = vec![0.2; BLOCK];
+        let mut out = vec![0.0; BLOCK];
+        for (what, step) in steps {
+            step(&mut session);
+            let calls = memory_calls_in_a_block(&mut engine, &mut out, &mic);
+            assert_eq!(calls, 0, "{what}");
+            session.handle.collect_garbage();
+        }
+    }
+}
+
+fn sound() -> std::sync::Arc<[f32]> {
+    clip(&vec![0.5; BLOCK * 5])
 }
