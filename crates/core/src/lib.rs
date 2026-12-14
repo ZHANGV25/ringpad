@@ -8,6 +8,7 @@ pub mod actions;
 pub mod clip;
 pub mod clip_files;
 pub mod controls;
+pub mod delayed;
 pub mod dsp;
 pub mod engine;
 mod engine_control;

@@ -234,10 +234,59 @@ fn marker_path(data_dir: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use ringpad_windows::{KeyOutput, TalkKeyError};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    pub(crate) struct FakeState {
+        pub(crate) held: Vec<String>,
+        pub(crate) fail: Option<String>,
+    }
+
+    /// Holds keys in memory only: nothing is pressed.
+    #[derive(Default)]
+    pub(crate) struct FakeOutput(pub(crate) Arc<Mutex<FakeState>>);
+
+    impl KeyOutput for FakeOutput {
+        fn hold(&mut self, keys: &[String]) -> Result<(), TalkKeyError> {
+            let mut state = self
+                .0
+                .lock()
+                .map_err(|error| TalkKeyError::Blocked(format!("fake lock failed: {error}")))?;
+            if let Some(message) = state.fail.clone() {
+                return Err(TalkKeyError::Blocked(message));
+            }
+            state.held = keys.to_vec();
+            Ok(())
+        }
+
+        fn release_all(&mut self) {
+            if let Ok(mut state) = self.0.lock() {
+                state.held.clear();
+            }
+        }
+
+        fn holding(&self) -> Vec<String> {
+            self.0
+                .lock()
+                .map(|state| state.held.clone())
+                .unwrap_or_default()
+        }
+
+        fn recently_sent(&self, key: &str) -> bool {
+            self.0
+                .lock()
+                .is_ok_and(|state| state.held.iter().any(|held| held == key))
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_support::{FakeOutput, FakeState};
     use super::*;
     use crate::settings::{MicModeSetting, PressTalkKeysSetting};
-    use ringpad_windows::TalkKeyError;
     use std::sync::{Arc, Mutex};
 
     /// Collects what the current test logs. Each test runs on a thread of its own.
@@ -274,47 +323,6 @@ mod tests {
 
         pub fn lines() -> Vec<String> {
             LINES.with_borrow(Clone::clone)
-        }
-    }
-
-    #[derive(Default)]
-    struct FakeState {
-        held: Vec<String>,
-        fail: Option<String>,
-    }
-
-    struct FakeOutput(Arc<Mutex<FakeState>>);
-
-    impl KeyOutput for FakeOutput {
-        fn hold(&mut self, keys: &[String]) -> Result<(), TalkKeyError> {
-            let mut state = self
-                .0
-                .lock()
-                .map_err(|error| TalkKeyError::Blocked(format!("fake lock failed: {error}")))?;
-            if let Some(message) = state.fail.clone() {
-                return Err(TalkKeyError::Blocked(message));
-            }
-            state.held = keys.to_vec();
-            Ok(())
-        }
-
-        fn release_all(&mut self) {
-            if let Ok(mut state) = self.0.lock() {
-                state.held.clear();
-            }
-        }
-
-        fn holding(&self) -> Vec<String> {
-            self.0
-                .lock()
-                .map(|state| state.held.clone())
-                .unwrap_or_default()
-        }
-
-        fn recently_sent(&self, key: &str) -> bool {
-            self.0
-                .lock()
-                .is_ok_and(|state| state.held.iter().any(|held| held == key))
         }
     }
 

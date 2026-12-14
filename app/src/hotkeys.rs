@@ -4,11 +4,13 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
 
+use ringpad_core::delayed::Sound;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::command_support::emit_talk;
 use crate::command_support::KeyCapturedPayload;
 use crate::commands;
+use crate::play;
 use crate::runtime::AppState;
 use crate::settings::Settings;
 
@@ -125,7 +127,7 @@ fn hotkey_loop(app: AppHandle, rx: mpsc::Receiver<ringpad_windows::HotkeyEvent>)
 fn handle_action(app: &AppHandle, state: &AppState, action: Action) {
     let result = match action {
         Action::Grab => handle_grab(app, state),
-        Action::Send => handle_send(app, state),
+        Action::Send => play::play(app, state, Sound::Clip),
         Action::Stop => handle_stop(app, state),
         Action::Save => handle_save(state),
         Action::Pad(slot) => handle_pad(app, state, slot),
@@ -170,32 +172,6 @@ fn handle_grab(app: &AppHandle, state: &AppState) -> Result<(), String> {
     }
 }
 
-fn handle_send(app: &AppHandle, state: &AppState) -> Result<(), String> {
-    {
-        let session = state
-            .runtime
-            .session
-            .lock()
-            .map_err(|error| error.to_string())?;
-        if session.handle.current_send_clip().is_empty() {
-            return Err("No clip yet".to_string());
-        }
-    }
-    if let Some(wait) = before_clip(app, state)? {
-        delayed_send(app, state, wait);
-        return Ok(());
-    }
-    let mut session = state
-        .runtime
-        .session
-        .lock()
-        .map_err(|error| error.to_string())?;
-    match ringpad_core::actions::send_last(&mut session).map_err(|error| error.to_string())? {
-        ringpad_core::actions::ActionEvent::NoClipYet => Err("No clip yet".to_string()),
-        _ => Ok(()),
-    }
-}
-
 fn handle_stop(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let mut session = state
         .runtime
@@ -233,10 +209,7 @@ fn handle_pad(app: &AppHandle, state: &AppState, slot: usize) -> Result<(), Stri
         session.arm.is_armed(commands::now_seconds())
     };
     if !save_armed {
-        if let Some(wait) = before_clip(app, state)? {
-            delayed_pad(app, state, slot, wait);
-            return Ok(());
-        }
+        return play::play(app, state, Sound::Pad(slot));
     }
     let event = {
         let mut session = state
@@ -259,66 +232,6 @@ fn handle_pad(app: &AppHandle, state: &AppState, slot: usize) -> Result<(), Stri
         }
         _ => Ok(()),
     }
-}
-
-fn before_clip(app: &AppHandle, state: &AppState) -> Result<Option<std::time::Duration>, String> {
-    let (wait, talk) = state
-        .talk
-        .lock()
-        .map_err(|error| error.to_string())?
-        .before_clip(commands::now_seconds());
-    if let Some(talk) = talk {
-        emit_talk(app, state, talk);
-    }
-    Ok((!wait.is_zero()).then_some(wait))
-}
-
-fn delayed_send(app: &AppHandle, state: &AppState, wait: std::time::Duration) {
-    let session = state.runtime.session.clone();
-    let app = app.clone();
-    let _ = std::thread::Builder::new()
-        .name("ringpad-hotkey-send".to_string())
-        .spawn(move || {
-            std::thread::sleep(wait);
-            let result =
-                session
-                    .lock()
-                    .map_err(|error| error.to_string())
-                    .and_then(|mut session| {
-                        ringpad_core::actions::send_last(&mut session)
-                            .map_err(|error| error.to_string())?;
-                        Ok(())
-                    });
-            if let Err(error) = result {
-                commands::emit_error(&app, error);
-            }
-            let state = app.state::<AppState>();
-            commands::emit_playback(&app, state.inner());
-        });
-}
-
-fn delayed_pad(app: &AppHandle, state: &AppState, slot: usize, wait: std::time::Duration) {
-    let session = state.runtime.session.clone();
-    let app = app.clone();
-    let _ = std::thread::Builder::new()
-        .name("ringpad-hotkey-pad".to_string())
-        .spawn(move || {
-            std::thread::sleep(wait);
-            let result =
-                session
-                    .lock()
-                    .map_err(|error| error.to_string())
-                    .and_then(|mut session| {
-                        ringpad_core::actions::play_pad(&mut session, slot)
-                            .map_err(|error| error.to_string())?;
-                        Ok(())
-                    });
-            if let Err(error) = result {
-                commands::emit_error(&app, error);
-            }
-            let state = app.state::<AppState>();
-            commands::emit_playback(&app, state.inner());
-        });
 }
 
 fn matches_key(configured: Option<&str>, key: &str) -> bool {

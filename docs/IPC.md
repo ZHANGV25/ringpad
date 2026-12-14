@@ -101,7 +101,7 @@ Play modes. The engine has two lanes into the cable. The send player holds one s
 
 `stop_all()` and the stop hotkey stop both lanes. Clearing a pad or changing its mode stops that pad in whichever lane it plays, with the same short fade, and leaves other sounds alone.
 
-With audio stopped (`stopped` or `needsSetup`), the play and stop commands succeed and do nothing: there is no error, nothing starts late when audio comes back, and `Playback` reports nothing as playing. The status says why it is quiet.
+With audio stopped (`stopped` or `needsSetup`), the play and stop commands succeed and do nothing: there is no error, no game talk key is pressed, nothing starts late when audio comes back, and `Playback` reports nothing as playing. The status says why it is quiet.
 
 Pad volume. A pad's volume is applied as it plays, after even loudness (which is part of the pad's own sound) and before the limiter. So moving it changes a sounding pad by exactly that much, and a stack of pads turned up still stays under full scale.
 
@@ -119,7 +119,7 @@ Mic gate. In `open` mode the real mic is always mixed into the cable (as before)
 
 Pressing the game's talk key. For games whose voice chat is push-to-talk only (Valorant team voice), Ringpad can hold the game's own key with a normal Windows key press (`SendInput` with scan codes; no driver, nothing injected into games).
 - `off`: never.
-- `clips`: while a clip or pad plays into the cable, Ringpad holds every key in `gameTalkKeys`. If it is not already holding them, it presses them first and starts the clip `talkLeadMs` later, so the first word is not cut. It releases them `talkTailMs` after the last clip ends.
+- `clips`: while a clip or pad plays into the cable, Ringpad holds every key in `gameTalkKeys`. If it is not already holding them, it presses them first and starts the clip `talkLeadMs` later, so the first word is not cut. A stop in that time cancels the start, and so does clearing the pad, changing its mode or a restart of the audio. It releases them `talkTailMs` after the last clip ends.
 - `clipsAndMic`: as `clips`, and also while the mic gate is on in `pushToTalk` or `toggle` mode (released `talkTailMs` after both stop). This is toggle-to-talk for push-to-talk games: press `hotkeys.talk` once and Ringpad holds the game key until the next press.
 - With `talkOnlyApp` set, keys are pressed only while that exe owns the foreground window (clips still play, without the key, otherwise), so a `v` never lands in a chat box.
 - If the user releases a game talk key with their own hand while Ringpad wants it held, Ringpad presses it again. If the user is already holding it, Ringpad does not press it again.

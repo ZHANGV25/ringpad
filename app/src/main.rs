@@ -9,6 +9,7 @@ mod import;
 mod logging;
 mod pads_store;
 mod paths;
+mod play;
 mod pump;
 mod retention;
 mod runtime;

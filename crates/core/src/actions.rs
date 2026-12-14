@@ -7,6 +7,7 @@ use thiserror::Error;
 use crate::clip::{clip_from_vec, Clip};
 use crate::clip_files::{load_wav, save_wav, timestamped_path, ClipFileError};
 use crate::controls::SaveArm;
+use crate::delayed::{AskedPlay, AskedPlays, Sound};
 use crate::dsp::{normalize, trim_silence};
 use crate::engine::{EngineCommandError, EngineHandle};
 use crate::loudness::even_out;
@@ -82,6 +83,8 @@ pub enum ActionEvent {
         /// One-based slot number.
         slot: usize,
     },
+    /// The play was cancelled before it started.
+    Cancelled,
     /// The requested pad was empty.
     EmptyPad {
         /// One-based slot number.
@@ -129,6 +132,8 @@ pub struct Session {
     pub playing_pad: Option<usize>,
     /// Bring each new clip to an even loudness ([crate::loudness]) instead of to a peak level.
     pub even_loudness: bool,
+    /// Plays asked for that start a moment later, see [`ask`].
+    pub asked: AskedPlays,
 }
 
 impl Session {
@@ -144,6 +149,7 @@ impl Session {
             slots_dir: None,
             playing_pad: None,
             even_loudness: false,
+            asked: AskedPlays::default(),
         }
     }
 }
@@ -183,6 +189,7 @@ pub fn grab(session: &mut Session) -> Result<ActionEvent, ActionError> {
 
 /// Stops both the send and preview players.
 pub fn stop_all(session: &mut Session) -> Result<ActionEvent, ActionError> {
+    session.asked.cancel_all();
     session.handle.stop_all();
     session.playing_pad = None;
     Ok(ActionEvent::Stopped)
@@ -204,6 +211,24 @@ pub fn play_tone(session: &mut Session, tone: Clip) -> Result<(), ActionError> {
     session.handle.play_send_clip(tone)?;
     session.playing_pad = None;
     Ok(())
+}
+
+/// Notes that `sound` was asked for now, to start it with [`play_asked`] a moment later. A stop, a
+/// restart of the audio, or clearing the pad or changing its mode before then cancels it. `None`
+/// with audio stopped: there is nothing to play it.
+pub fn ask(session: &mut Session, sound: Sound) -> Option<AskedPlay> {
+    (!session.handle.audio_stopped()).then(|| session.asked.ask(sound))
+}
+
+/// Starts a play from [`ask`], unless it was cancelled since.
+pub fn play_asked(session: &mut Session, asked: AskedPlay) -> Result<ActionEvent, ActionError> {
+    if !session.asked.stands(asked) {
+        return Ok(ActionEvent::Cancelled);
+    }
+    match asked.sound {
+        Sound::Clip => send_last(session),
+        Sound::Pad(slot) => play_pad(session, slot),
+    }
 }
 
 /// Toggles save-arm state.
@@ -277,6 +302,7 @@ pub fn play_pad(session: &mut Session, slot: usize) -> Result<ActionEvent, Actio
 /// otherwise have no press left to stop it.
 pub fn set_pad_mode(session: &mut Session, slot: usize, mode: PlayMode) -> Result<(), ActionError> {
     session.pads.set_mode(slot, mode)?;
+    session.asked.cancel_pad(slot);
     session.handle.stop_pad(slot);
     Ok(())
 }
@@ -284,6 +310,7 @@ pub fn set_pad_mode(session: &mut Session, slot: usize, mode: PlayMode) -> Resul
 /// Empties a pad, and stops it if it sounds.
 pub fn clear_pad(session: &mut Session, slot: usize) -> Result<(), ActionError> {
     session.pads.clear(slot)?;
+    session.asked.cancel_pad(slot);
     session.handle.stop_pad(slot);
     Ok(())
 }

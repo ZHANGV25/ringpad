@@ -327,7 +327,7 @@ impl AppRuntime {
     /// Moves the session to a new engine. Everything the person can change while audio runs comes
     /// from the session as it is now, not from the settings this start was planned with: those may
     /// be from before a long wait for an app, and opening devices takes a while too.
-    fn replace_session(&self, handle: EngineHandle, paths: &AppPaths) {
+    pub(crate) fn replace_session(&self, handle: EngineHandle, paths: &AppPaths) {
         let Ok(mut session) = self.session.lock() else {
             return;
         };
@@ -336,6 +336,8 @@ impl AppRuntime {
         session.seconds = before.seconds;
         session.even_loudness = before.even_loudness;
         session.handle.keep_levels_of(&before.handle);
+        session.asked = before.asked;
+        session.asked.cancel_all();
         // Keep the current clip across a restart, so Send still works after a device change.
         let clip = before.handle.current_send_clip();
         if !clip.is_empty() {
@@ -464,7 +466,34 @@ fn needs_setup(reason: impl Into<String>) -> EngineStatus {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// App state in a folder of its own: no audio, no device and no key is touched.
+    pub(crate) fn state_in(dir: &std::path::Path) -> AppState {
+        state_with(dir, Settings::default())
+    }
+
+    pub(crate) fn state_with(dir: &std::path::Path, settings: Settings) -> AppState {
+        let paths = AppPaths {
+            data_dir: dir.to_path_buf(),
+            clips_dir: dir.join("clips"),
+            slots_dir: dir.join("slots"),
+            settings_json: dir.join("settings.json"),
+            pads_json: dir.join("pads.json"),
+        };
+        AppState::new(paths, settings, PadsStore::default())
+    }
+
+    /// An engine as the audio service makes one, at levels of its own.
+    pub(crate) fn new_engine() -> (Engine, EngineHandle) {
+        Engine::new(EngineConfig::new(48_000, 48_000, Some(48_000), 48_000))
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_support::{new_engine, state_in, state_with};
     use super::*;
     use ringpad_windows::VirtualCable;
 
@@ -500,27 +529,6 @@ mod tests {
         plan_audio(settings, devices)
             .map(|plan| plan.key)
             .unwrap_or_default()
-    }
-
-    /// App state in a folder of its own: no audio, no device and no key is touched.
-    fn state_in(dir: &std::path::Path) -> AppState {
-        state_with(dir, Settings::default())
-    }
-
-    fn state_with(dir: &std::path::Path, settings: Settings) -> AppState {
-        let paths = AppPaths {
-            data_dir: dir.to_path_buf(),
-            clips_dir: dir.join("clips"),
-            slots_dir: dir.join("slots"),
-            settings_json: dir.join("settings.json"),
-            pads_json: dir.join("pads.json"),
-        };
-        AppState::new(paths, settings, PadsStore::default())
-    }
-
-    /// An engine as the audio service makes one, at levels of its own.
-    fn new_engine() -> (Engine, EngineHandle) {
-        Engine::new(EngineConfig::new(48_000, 48_000, Some(48_000), 48_000))
     }
 
     /// Plays a steady sound under a steady voice. Returns the last sample the team hears, and the

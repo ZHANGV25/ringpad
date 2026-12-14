@@ -375,7 +375,8 @@ impl EngineHandle {
 
     /// True once the audio thread has let go of the engine: audio stopped, or never started. What
     /// it last reported as playing no longer is.
-    fn audio_stopped(&self) -> bool {
+    #[must_use]
+    pub fn audio_stopped(&self) -> bool {
         self.commands.is_abandoned()
     }
 

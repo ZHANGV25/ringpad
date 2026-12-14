@@ -2,6 +2,7 @@
 
 use ringpad_core::actions;
 use ringpad_core::clip::clip_from_vec;
+use ringpad_core::delayed::Sound;
 use ringpad_core::keys::is_valid_key_name;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ use crate::command_support::{
 use crate::dto::{self, AudioApp, ClipInfo, DeviceInfo, MicUser, PadInfo, Snapshot};
 use crate::import;
 use crate::pads_store::PlayModeSetting;
+use crate::play;
 use crate::runtime::AppState;
 use crate::settings;
 
@@ -198,29 +200,7 @@ pub async fn preview_clip(app: AppHandle, state: State<'_, AppState>) -> Result<
 /// Sends the current clip.
 #[tauri::command]
 pub async fn send_clip(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    {
-        let session = state.runtime.session.lock().map_err(lock_error)?;
-        if session.handle.current_send_clip().is_empty() {
-            return Err("No clip yet".to_string());
-        }
-    }
-    let wait = before_clip(&app, state.inner())?;
-    if !wait.is_zero() {
-        delayed_send(app, state.inner(), wait);
-        return Ok(());
-    }
-    let event = {
-        let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        actions::send_last(&mut session).map_err(string_error)?
-    };
-    match event {
-        actions::ActionEvent::SendingClip => {
-            emit_playback(&app, &state);
-            Ok(())
-        }
-        actions::ActionEvent::NoClipYet => Err("No clip yet".to_string()),
-        _ => Ok(()),
-    }
+    play::play(&app, state.inner(), Sound::Clip)
 }
 
 /// Stops all playback.
@@ -272,30 +252,7 @@ pub async fn play_pad(
     state: State<'_, AppState>,
     slot: usize,
 ) -> Result<(), String> {
-    let one = slot_one_based(slot)?;
-    {
-        let session = state.runtime.session.lock().map_err(lock_error)?;
-        if session.pads.get(one).map_err(string_error)?.is_none() {
-            return Err(format!("Pad {one} is empty"));
-        }
-    }
-    let wait = before_clip(&app, state.inner())?;
-    if !wait.is_zero() {
-        delayed_pad(app, state.inner(), one, wait);
-        return Ok(());
-    }
-    let event = {
-        let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        actions::play_pad(&mut session, one).map_err(string_error)?
-    };
-    match event {
-        actions::ActionEvent::PlayingPad { .. } => {
-            emit_playback(&app, &state);
-            Ok(())
-        }
-        actions::ActionEvent::EmptyPad { slot } => Err(format!("Pad {slot} is empty")),
-        _ => Ok(()),
-    }
+    play::play(&app, state.inner(), Sound::Pad(slot_one_based(slot)?))
 }
 
 /// Imports an audio file into a pad.
@@ -563,18 +520,6 @@ pub async fn open_clips_folder(app: AppHandle, state: State<'_, AppState>) -> Re
         .map_err(string_error)
 }
 
-fn before_clip(app: &AppHandle, state: &AppState) -> Result<std::time::Duration, String> {
-    let (wait, talk) = state
-        .talk
-        .lock()
-        .map_err(lock_error)?
-        .before_clip(now_seconds());
-    if let Some(talk) = talk {
-        emit_talk(app, state, talk);
-    }
-    Ok(wait)
-}
-
 fn validate_talk_pad_conflicts(
     settings: &settings::Settings,
     pads: &crate::pads_store::PadsStore,
@@ -602,40 +547,4 @@ fn validate_talk_pad_conflicts(
         }
     }
     Ok(())
-}
-
-fn delayed_send(app: AppHandle, state: &AppState, wait: std::time::Duration) {
-    let session = state.runtime.session.clone();
-    let _ = std::thread::Builder::new()
-        .name("ringpad-talk-send".to_string())
-        .spawn(move || {
-            std::thread::sleep(wait);
-            let result = session.lock().map_err(lock_error).and_then(|mut session| {
-                actions::send_last(&mut session).map_err(string_error)?;
-                Ok(())
-            });
-            if let Err(error) = result {
-                emit_error(&app, error);
-            }
-            let state = app.state::<AppState>();
-            emit_playback(&app, state.inner());
-        });
-}
-
-fn delayed_pad(app: AppHandle, state: &AppState, slot: usize, wait: std::time::Duration) {
-    let session = state.runtime.session.clone();
-    let _ = std::thread::Builder::new()
-        .name("ringpad-talk-pad".to_string())
-        .spawn(move || {
-            std::thread::sleep(wait);
-            let result = session.lock().map_err(lock_error).and_then(|mut session| {
-                actions::play_pad(&mut session, slot).map_err(string_error)?;
-                Ok(())
-            });
-            if let Err(error) = result {
-                emit_error(&app, error);
-            }
-            let state = app.state::<AppState>();
-            emit_playback(&app, state.inner());
-        });
 }
