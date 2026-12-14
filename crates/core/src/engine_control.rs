@@ -194,11 +194,6 @@ impl EngineHandle {
     /// level gets there over a few milliseconds, so it does not click. A pad that is not sounding
     /// is left alone: its next press brings its own volume.
     pub fn set_pad_volume(&mut self, slot: usize, volume: f32) -> Result<(), EngineCommandError> {
-        // While audio is stopped nothing sounds and nothing empties the queue, so a dragged slider
-        // would fill it.
-        if self.commands.is_abandoned() {
-            return Ok(());
-        }
         self.push(EngineCommand::SetPadVolume {
             slot,
             volume: volume.clamp(0.0, 1.0),
@@ -213,9 +208,6 @@ impl EngineHandle {
         slot: usize,
         mute_mic: bool,
     ) -> Result<(), EngineCommandError> {
-        if self.commands.is_abandoned() {
-            return Ok(());
-        }
         self.push(EngineCommand::SetPadMuteMic { slot, mute_mic })
     }
 
@@ -277,27 +269,28 @@ impl EngineHandle {
     /// Returns true when the audio thread reports send playback.
     #[must_use]
     pub fn sending(&self) -> bool {
-        self.shared.sending.load(Ordering::Acquire)
+        !self.audio_stopped() && self.shared.sending.load(Ordering::Acquire)
     }
 
     /// Returns true while the send player itself (the clip, the test tone or a pad that plays
     /// alone) has sound left, whatever the overlapping pads are doing.
     #[must_use]
     pub fn send_player_playing(&self) -> bool {
-        self.shared.player_playing.load(Ordering::Acquire)
+        !self.audio_stopped() && self.shared.player_playing.load(Ordering::Acquire)
     }
 
     /// Returns true while the one-based pad plays on a voice of its own.
     #[must_use]
     pub fn pad_voice_playing(&self, slot: usize) -> bool {
-        pad_bit(slot)
-            .is_some_and(|bit| self.shared.voices_playing.load(Ordering::Acquire) & bit != 0)
+        !self.audio_stopped()
+            && pad_bit(slot)
+                .is_some_and(|bit| self.shared.voices_playing.load(Ordering::Acquire) & bit != 0)
     }
 
     /// Returns true when the audio thread reports preview playback.
     #[must_use]
     pub fn previewing(&self) -> bool {
-        self.shared.previewing.load(Ordering::Acquire)
+        !self.audio_stopped() && self.shared.previewing.load(Ordering::Acquire)
     }
 
     /// Returns the latest peak meters.
@@ -310,7 +303,18 @@ impl EngineHandle {
         }
     }
 
+    /// True once the audio thread has let go of the engine: audio stopped, or never started. What
+    /// it last reported as playing no longer is.
+    fn audio_stopped(&self) -> bool {
+        self.commands.is_abandoned()
+    }
+
+    /// Queues a command. With audio stopped nothing sounds and nothing empties the queue, so the
+    /// command is dropped: the next start gets a new engine and a new handle.
     fn push(&mut self, command: EngineCommand) -> Result<(), EngineCommandError> {
+        if self.audio_stopped() {
+            return Ok(());
+        }
         self.commands
             .push(command)
             .map_err(|_error| EngineCommandError::QueueFull)

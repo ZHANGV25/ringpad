@@ -100,6 +100,9 @@ Play modes. The engine has two lanes into the cable. The send player holds one s
 
 `stop_all()` and the stop hotkey stop both lanes. Clearing a pad or changing its mode stops that pad in whichever lane it plays, with the same short fade, and leaves other sounds alone.
 
+With audio stopped (stopped or 
+eedsSetup), the play and stop commands succeed and do nothing: there is no error, nothing starts late when audio comes back, and `Playback` reports nothing as playing. The status says why it is quiet.
+
 Pad volume. A pad's volume is applied as it plays, after even loudness (which is part of the pad's own sound) and before the limiter. So moving it changes a sounding pad by exactly that much, and a stack of pads turned up still stays under full scale.
 
 Pads that mute the mic. While any pad with `muteMic` sounds, in either lane, the mic does not reach the cable: it fades out over 10 ms when the first one starts and back in over 150 ms when the last one ends, is stopped or cut, or has `muteMic` turned off. `stop_all()` ends them all. This is apart from the mic gate (see Talk) and from `ducking`: the mic is heard only when the gate is open and no pad mutes it, so a pad never turns on a mic the person turned off, and `TalkState.micOpen` does not change. The footer shows "Mic muted" meanwhile.
