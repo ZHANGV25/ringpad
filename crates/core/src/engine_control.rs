@@ -12,6 +12,7 @@ use crate::engine::{
 };
 use crate::fifo::SampleFifo;
 use crate::history::History;
+use crate::pads::PadSound;
 
 /// Engine configuration supplied by the platform crate.
 #[derive(Debug, Clone)]
@@ -128,10 +129,18 @@ impl EngineHandle {
         Ok(())
     }
 
-    /// Queues immediate send playback of `clip` (a pad or the test tone) without blocking.
+    /// Queues immediate send playback of `clip` (the test tone) without blocking.
     /// The loaded clip stays as it was, so Send and Save still use it afterwards.
     pub fn play_send_clip(&mut self, clip: Clip) -> Result<(), EngineCommandError> {
         self.push(EngineCommand::PlaySend(clip))?;
+        self.voices_cut();
+        Ok(())
+    }
+
+    /// Queues a pad that plays alone: it takes the send player and cuts every other sound. The
+    /// loaded clip stays as it was.
+    pub fn play_pad_alone(&mut self, pad: PadSound) -> Result<(), EngineCommandError> {
+        self.push(EngineCommand::PlayPadAlone(pad))?;
         self.voices_cut();
         Ok(())
     }
@@ -154,21 +163,15 @@ impl EngineHandle {
         self.push(EngineCommand::PlayPreview(clip))
     }
 
-    /// Queues a pad on its own voice, on top of whatever plays, without blocking. `slot` is the
-    /// one-based pad; `looped` repeats it until [`EngineHandle::stop_pad_voices`] or a stop.
+    /// Queues a pad on its own voice, on top of whatever plays, without blocking. `looped` repeats
+    /// it until [`EngineHandle::stop_pad_voices`] or a stop.
     pub fn play_pad_voice(
         &mut self,
-        clip: Clip,
-        gain: f32,
-        slot: usize,
+        pad: PadSound,
         looped: bool,
     ) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::PlayVoice {
-            clip,
-            gain,
-            slot,
-            looped,
-        })?;
+        let slot = pad.slot;
+        self.push(EngineCommand::PlayVoice { pad, looped })?;
         // Marked as playing at once, not when the audio thread gets to the command, so a quick
         // second press finds the pad playing and stops it.
         if let Some(bit) = pad_bit(slot) {
@@ -184,6 +187,21 @@ impl EngineHandle {
             self.shared.voices_playing.fetch_and(!bit, Ordering::AcqRel);
         }
         Ok(())
+    }
+
+    /// Queues a new volume for one pad (one-based) wherever it sounds now, without blocking. The
+    /// level gets there over a few milliseconds, so it does not click. A pad that is not sounding
+    /// is left alone: its next press brings its own volume.
+    pub fn set_pad_volume(&mut self, slot: usize, volume: f32) -> Result<(), EngineCommandError> {
+        // While audio is stopped nothing sounds and nothing empties the queue, so a dragged slider
+        // would fill it.
+        if self.commands.is_abandoned() {
+            return Ok(());
+        }
+        self.push(EngineCommand::SetPadVolume {
+            slot,
+            volume: volume.clamp(0.0, 1.0),
+        })
     }
 
     /// Queues send-player stop without blocking.
@@ -355,15 +373,12 @@ impl AtomicF32 {
 pub(crate) enum EngineCommand {
     LoadSend(Clip),
     PlaySend(Clip),
+    PlayPadAlone(PadSound),
     ReplaySend,
     PlayPreview(Clip),
-    PlayVoice {
-        clip: Clip,
-        gain: f32,
-        slot: usize,
-        looped: bool,
-    },
+    PlayVoice { pad: PadSound, looped: bool },
     StopVoices(usize),
+    SetPadVolume { slot: usize, volume: f32 },
     StopSend,
     StopPreview,
     StopAll,

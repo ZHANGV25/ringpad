@@ -12,6 +12,7 @@ pub mod dsp;
 pub mod engine;
 mod engine_control;
 pub mod fifo;
+mod gain_ramp;
 pub mod gate;
 pub mod history;
 pub mod keys;

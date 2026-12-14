@@ -48,6 +48,27 @@ pub struct PadSlot {
     pub clip: Clip,
 }
 
+/// A pad on its way to the engine: what to play and how, without the name and the key, which the
+/// audio thread has no use for and could not free.
+pub struct PadSound {
+    /// One-based slot number.
+    pub slot: usize,
+    /// What to play.
+    pub clip: Clip,
+    /// Playback volume from 0 to 1.
+    pub volume: f32,
+}
+
+impl From<&PadSlot> for PadSound {
+    fn from(pad: &PadSlot) -> Self {
+        Self {
+            slot: pad.number,
+            clip: pad.clip.clone(),
+            volume: pad.volume,
+        }
+    }
+}
+
 /// Pad bank containing eight one-based slots.
 pub struct PadBank {
     slots: Vec<Option<PadSlot>>,

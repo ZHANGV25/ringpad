@@ -12,6 +12,7 @@ pub use crate::engine_control::{EngineCommandError, EngineConfig, EngineHandle, 
 use crate::fifo::SampleFifo;
 use crate::gate::EchoGate;
 use crate::limiter::Limiter;
+use crate::pads::PadSound;
 use crate::player::ClipPlayer;
 use crate::source_gain::{SourceGain, SETTLE_SECONDS};
 use crate::voices::VoiceBank;
@@ -355,6 +356,7 @@ impl Engine {
         match command {
             EngineCommand::LoadSend(clip) => self.load_send(clip),
             EngineCommand::PlaySend(clip) => self.play_send(clip),
+            EngineCommand::PlayPadAlone(pad) => self.play_pad_alone(pad),
             EngineCommand::ReplaySend => {
                 let mut retired = VecRetire::new();
                 let replayed = self.player.replay_for_audio(|clip| retired.push(clip));
@@ -371,14 +373,9 @@ impl Engine {
                 );
             }
             EngineCommand::PlayPreview(clip) => self.play_preview(clip),
-            EngineCommand::PlayVoice {
-                clip,
-                gain,
-                slot,
-                looped,
-            } => {
+            EngineCommand::PlayVoice { pad, looped } => {
                 let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
-                self.voices.start(clip, gain, slot, looped, |clip| {
+                self.voices.start(pad, looped, |clip| {
                     retire_into(retired, overflow, clip);
                 });
                 self.shared.sending.store(true, Ordering::Release);
@@ -394,6 +391,11 @@ impl Engine {
                 self.shared
                     .voices_playing
                     .store(self.voices.playing_mask(), Ordering::Release);
+            }
+            EngineCommand::SetPadVolume { slot, volume } => {
+                // A pad can sound in both lanes: its mode may have changed since it started.
+                self.voices.set_slot_gain(slot, volume);
+                self.player.set_pad_gain(slot, volume);
             }
             EngineCommand::StopSend => self.stop_send(),
             EngineCommand::StopPreview => self.stop_preview(),
@@ -415,6 +417,17 @@ impl Engine {
         let mut retired = VecRetire::new();
         self.player
             .play_once_for_audio(clip, |old_clip| retired.push(old_clip));
+        self.player_started(retired);
+    }
+
+    fn play_pad_alone(&mut self, pad: PadSound) {
+        let mut retired = VecRetire::new();
+        self.player
+            .play_pad_for_audio(pad, |old_clip| retired.push(old_clip));
+        self.player_started(retired);
+    }
+
+    fn player_started(&mut self, retired: VecRetire) {
         self.shared.sending.store(true, Ordering::Release);
         self.shared.player_playing.store(true, Ordering::Release);
         self.retire_all(retired);

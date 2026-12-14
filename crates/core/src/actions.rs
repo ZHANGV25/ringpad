@@ -10,7 +10,7 @@ use crate::controls::SaveArm;
 use crate::dsp::{normalize, trim_silence};
 use crate::engine::{EngineCommandError, EngineHandle};
 use crate::loudness::even_out;
-use crate::pads::{PadBank, PadError, PlayMode};
+use crate::pads::{PadBank, PadError, PadSound, PlayMode};
 
 /// Default grab duration in seconds.
 pub const DEFAULT_GRAB_SECONDS: f32 = 5.0;
@@ -242,29 +242,37 @@ pub fn save_current_to_pad(session: &mut Session, slot: usize) -> Result<ActionE
 /// Plays a pad at its stored volume, the way its [`PlayMode`] says. A pad that stops on a second
 /// press, or loops, is stopped when it is already playing.
 pub fn play_pad(session: &mut Session, slot: usize) -> Result<ActionEvent, ActionError> {
-    let Some(pad) = session.pads.get(slot)?.cloned() else {
+    let Some((mode, sound)) = session
+        .pads
+        .get(slot)?
+        .map(|pad| (pad.mode, PadSound::from(pad)))
+    else {
         return Ok(ActionEvent::EmptyPad { slot });
     };
-    if pad.mode != PlayMode::Restart {
-        let toggles = matches!(pad.mode, PlayMode::Stop | PlayMode::Loop);
+    if mode != PlayMode::Restart {
+        let toggles = matches!(mode, PlayMode::Stop | PlayMode::Loop);
         if toggles && session.handle.pad_voice_playing(slot) {
             session.handle.stop_pad_voices(slot)?;
             return Ok(ActionEvent::StoppedPad { slot });
         }
-        let looped = pad.mode == PlayMode::Loop;
         session
             .handle
-            .play_pad_voice(pad.clip, pad.volume, slot, looped)?;
+            .play_pad_voice(sound, mode == PlayMode::Loop)?;
         return Ok(ActionEvent::PlayingPad { slot });
     }
-    if (pad.volume - 1.0).abs() <= f32::EPSILON {
-        session.handle.play_send_clip(pad.clip)?;
-    } else {
-        let scaled: Vec<f32> = pad.clip.iter().map(|sample| sample * pad.volume).collect();
-        session.handle.play_send_clip(clip_from_vec(scaled))?;
-    }
+    session.handle.play_pad_alone(sound)?;
     session.playing_pad = Some(slot);
     Ok(ActionEvent::PlayingPad { slot })
+}
+
+/// Sets a pad's volume, for its next press and for wherever it sounds now. The pad keeps the new
+/// volume even when the engine cannot be told.
+pub fn set_pad_volume(session: &mut Session, slot: usize, volume: f32) -> Result<(), ActionError> {
+    session.pads.set_volume(slot, volume)?;
+    if let Some(volume) = session.pads.get(slot)?.map(|pad| pad.volume) {
+        session.handle.set_pad_volume(slot, volume)?;
+    }
+    Ok(())
 }
 
 /// Loads saved slot WAV files from `slots_dir`.

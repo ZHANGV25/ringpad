@@ -43,6 +43,25 @@ describe('play mode in the pad sheet', () => {
   })
 })
 
+describe('volume while the pad plays', () => {
+  it.each(['restart', 'overlap', 'stop', 'loop'] as const)('sends every move of the slider and leaves a %s pad playing', async (mode) => {
+    const api = await renderApp(await withPads(makeApi(), [0]))
+    await act(() => api.setPadMode({ slot: 0, mode }))
+    const setVolume = vi.spyOn(api, 'setPadVolume')
+    fireEvent.click(screen.getByRole('button', { name: 'Play Pad 1' }))
+    await waitFor(() => expect(slotClass(0)).toContain('playing'))
+    const slider = within(openSheet(1)).getByRole('slider', { name: 'Volume' })
+    for (const volume of [0.6, 0.4, 0.2]) {
+      fireEvent.change(slider, { target: { value: String(volume) } })
+      expect(setVolume).toHaveBeenLastCalledWith({ slot: 0, volume })
+      await waitFor(() => expect((slider as HTMLInputElement).value).toBe(String(volume)))
+    }
+    expect(setVolume).toHaveBeenCalledTimes(3)
+    expect(slotClass(0)).toContain('playing')
+    api.dispose()
+  })
+})
+
 describe('pads on the main window', () => {
   it('marks a pad that does not simply restart', async () => {
     const api = await renderApp(await withPads(makeApi(), [0, 1, 2, 3]))

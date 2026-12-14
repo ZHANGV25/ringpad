@@ -58,7 +58,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `import_pad({ slot, path }) -> PadInfo`
 - `pick_sound_file() -> string | null`: opens Windows' file picker for a WAV, MP3, OGG or FLAC file; `null` when it is closed without one. Clicking an empty pad with no clip calls it, then `import_pad`.
 - `rename_pad({ slot, name }) -> PadInfo`
-- `set_pad_volume({ slot, volume }) -> PadInfo`
+- `set_pad_volume({ slot, volume }) -> PadInfo`: also changes the pad while it sounds, in every play mode. The new level is reached within 8 ms, as a ramp and not a jump, so a dragged slider does not click.
 - `set_pad_hotkey({ slot, hotkey }) -> PadInfo`
 - `set_pad_mode({ slot, mode }) -> PadInfo`: `mode` is `restart`, `overlap`, `stop` or `loop`. Stops the pad if it is playing over other sounds, so a running loop is not left without a press to stop it.
 - `clear_pad({ slot })`
@@ -96,6 +96,8 @@ Play modes. The engine has two lanes into the cable. The send player holds one s
 - `loop`: as `stop`, and the sound repeats until then.
 
 `stop_all()` and the stop hotkey stop both lanes. Clearing a pad stops it.
+
+Pad volume. A pad's volume is applied as it plays, after even loudness (which is part of the pad's own sound) and before the limiter. So moving it changes a sounding pad by exactly that much, and a stack of pads turned up still stays under full scale.
 
 Limiter. Everything that goes to the cable (pads, the clip, the mic) passes one limiter, and so does what plays in the headphones. Below full scale it changes nothing. When several sounds add up past full scale it turns the whole mix down at once and lets it back up over about 80 ms, instead of flattening the waves. The `meters.outgoing` peak is read after it, so it is what listeners get.
 

@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use crate::clip::{empty_clip, Clip};
+use crate::gain_ramp::GainRamp;
+use crate::pads::PadSound;
 use crate::voices::STOP_FADE_SAMPLES;
 
 const TAIL: usize = STOP_FADE_SAMPLES as usize;
@@ -16,6 +18,10 @@ pub struct ClipPlayer {
     loaded: Clip,
     playing: Clip,
     pos: usize,
+    /// The level of what plays now: a pad's volume, or 1 for anything else.
+    gain: GainRamp,
+    /// The one-based pad playing now, or `None` for the clip, the test tone and a preview.
+    pad: Option<usize>,
     /// The fading end of what was stopped or replaced while it sounded, so neither is a click.
     tail: [f32; TAIL],
     tail_pos: usize,
@@ -36,6 +42,8 @@ impl ClipPlayer {
             loaded: empty.clone(),
             playing: empty,
             pos: 0,
+            gain: GainRamp::new(1.0),
+            pad: None,
             tail: [0.0; TAIL],
             tail_pos: TAIL,
         }
@@ -48,10 +56,17 @@ impl ClipPlayer {
 
     /// Loads and starts a clip.
     pub fn play(&mut self, clip: Clip) {
-        self.fade_out_current();
         self.loaded = clip.clone();
-        self.playing = clip;
+        self.start(clip, 1.0, None);
+    }
+
+    /// Puts `clip` on at `gain`, fading out what it cuts. Returns the clip that was on before.
+    fn start(&mut self, clip: Clip, gain: f32, pad: Option<usize>) -> Clip {
+        self.fade_out_current();
         self.pos = 0;
+        self.gain = GainRamp::new(gain);
+        self.pad = pad;
+        std::mem::replace(&mut self.playing, clip)
     }
 
     /// Replays the current clip, returning false when no clip is loaded.
@@ -59,9 +74,7 @@ impl ClipPlayer {
         if self.loaded.is_empty() {
             return false;
         }
-        self.fade_out_current();
-        self.playing = self.loaded.clone();
-        self.pos = 0;
+        self.start(self.loaded.clone(), 1.0, None);
         true
     }
 
@@ -81,9 +94,10 @@ impl ClipPlayer {
         self.tail.copy_within(self.tail_pos.., 0);
         self.tail[TAIL - self.tail_pos..].fill(0.0);
         self.tail_pos = 0;
+        let gain = self.gain.current();
         let rest = &self.playing[self.pos..];
         for (index, (faded, sample)) in self.tail.iter_mut().zip(rest).enumerate() {
-            *faded += sample * (TAIL - index) as f32 / TAIL as f32;
+            *faded += sample * gain * (TAIL - index) as f32 / TAIL as f32;
         }
     }
 
@@ -107,7 +121,10 @@ impl ClipPlayer {
         let available = self.playing.len().saturating_sub(self.pos);
         let copied = available.min(out.len());
         if copied > 0 {
-            out[..copied].copy_from_slice(&self.playing[self.pos..self.pos + copied]);
+            let source = &self.playing[self.pos..self.pos + copied];
+            for (sample, played) in out[..copied].iter_mut().zip(source) {
+                *sample = played * self.gain.advance();
+            }
             self.pos += copied;
         }
         if copied < out.len() {
@@ -133,32 +150,41 @@ impl ClipPlayer {
         retire(old);
     }
 
-    /// Starts `clip` once and leaves the loaded clip alone, so a pad played over the clip
+    /// Starts `clip` once and leaves the loaded clip alone, so the test tone played over the clip
     /// does not change what replay plays.
     pub(crate) fn play_once_for_audio(&mut self, clip: Clip, mut retire: impl FnMut(Clip)) {
-        self.fade_out_current();
-        let old_playing = std::mem::replace(&mut self.playing, clip);
-        self.pos = 0;
-        retire(old_playing);
+        retire(self.start(clip, 1.0, None));
+    }
+
+    /// Starts a pad at its volume. It leaves the loaded clip alone too.
+    pub(crate) fn play_pad_for_audio(&mut self, pad: PadSound, mut retire: impl FnMut(Clip)) {
+        retire(self.start(pad.clip, pad.volume, Some(pad.slot)));
+    }
+
+    /// Moves the pad playing now to a new level, if it is `pad`. A sound that has not been heard
+    /// yet starts there.
+    pub(crate) fn set_pad_gain(&mut self, pad: usize, gain: f32) {
+        if self.pad != Some(pad) || !self.playing() {
+            return;
+        }
+        if self.pos == 0 {
+            self.gain = GainRamp::new(gain);
+        } else {
+            self.gain.move_to(gain);
+        }
     }
 
     pub(crate) fn play_for_audio(&mut self, clip: Clip, mut retire: impl FnMut(Clip)) {
-        self.fade_out_current();
         let old_loaded = std::mem::replace(&mut self.loaded, Arc::clone(&clip));
-        let old_playing = std::mem::replace(&mut self.playing, clip);
-        self.pos = 0;
         retire(old_loaded);
-        retire(old_playing);
+        retire(self.start(clip, 1.0, None));
     }
 
     pub(crate) fn replay_for_audio(&mut self, mut retire: impl FnMut(Clip)) -> bool {
         if self.loaded.is_empty() {
             return false;
         }
-        self.fade_out_current();
-        let old_playing = std::mem::replace(&mut self.playing, Arc::clone(&self.loaded));
-        self.pos = 0;
-        retire(old_playing);
+        retire(self.start(Arc::clone(&self.loaded), 1.0, None));
         true
     }
 }

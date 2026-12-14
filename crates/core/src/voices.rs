@@ -5,6 +5,8 @@
 //! all of them are added to the send player's output.
 
 use crate::clip::Clip;
+use crate::gain_ramp::GainRamp;
+use crate::pads::PadSound;
 
 /// Most sounds that can play on top of each other. A new one past this replaces the oldest.
 pub const MAX_VOICES: usize = 16;
@@ -14,7 +16,7 @@ pub const STOP_FADE_SAMPLES: u32 = 384;
 struct Voice {
     clip: Clip,
     pos: usize,
-    gain: f32,
+    gain: GainRamp,
     looped: bool,
     /// One-based pad slot the voice belongs to.
     slot: usize,
@@ -52,17 +54,10 @@ impl VoiceBank {
         }
     }
 
-    /// Starts `clip` on a free voice, or on the oldest one when all are busy.
-    pub(crate) fn start(
-        &mut self,
-        clip: Clip,
-        gain: f32,
-        slot: usize,
-        looped: bool,
-        mut retire: impl FnMut(Clip),
-    ) {
-        if clip.is_empty() {
-            retire(clip);
+    /// Starts `pad` on a free voice, or on the oldest one when all are busy.
+    pub(crate) fn start(&mut self, pad: PadSound, looped: bool, mut retire: impl FnMut(Clip)) {
+        if pad.clip.is_empty() {
+            retire(pad.clip);
             return;
         }
         self.started += 1;
@@ -79,16 +74,31 @@ impl VoiceBank {
             })
             .unwrap_or(0);
         let voice = Voice {
-            clip,
+            clip: pad.clip,
             pos: 0,
-            gain,
+            gain: GainRamp::new(pad.volume),
             looped,
-            slot,
+            slot: pad.slot,
             order: self.started,
             fade_left: None,
         };
         if let Some(old) = self.voices[index].replace(voice) {
             retire(old.clip);
+        }
+    }
+
+    /// Moves every voice of one pad to a new level. A voice that has not sounded yet starts there,
+    /// and one that is fading out after a stop is left to end.
+    pub(crate) fn set_slot_gain(&mut self, slot: usize, gain: f32) {
+        for voice in self.voices.iter_mut().flatten() {
+            if voice.slot != slot || voice.fade_left.is_some() {
+                continue;
+            }
+            if voice.pos == 0 {
+                voice.gain = GainRamp::new(gain);
+            } else {
+                voice.gain.move_to(gain);
+            }
         }
     }
 
@@ -126,7 +136,9 @@ impl VoiceBank {
             };
             played = true;
             if let Some(mut left) = voice.fade_left {
-                // A stopped voice: a short straight ramp down to nothing, then it is done.
+                // A stopped voice: a short straight ramp down to nothing, then it is done. A
+                // volume change that was on its way stays where it got to.
+                let gain = voice.gain.current();
                 for mixed in out.iter_mut() {
                     if voice.pos >= voice.clip.len() {
                         if !voice.looped {
@@ -138,7 +150,7 @@ impl VoiceBank {
                         break;
                     }
                     let ramp = left as f32 / STOP_FADE_SAMPLES as f32;
-                    *mixed += voice.clip[voice.pos] * voice.gain * ramp;
+                    *mixed += voice.clip[voice.pos] * gain * ramp;
                     voice.pos += 1;
                     left -= 1;
                 }
@@ -164,7 +176,7 @@ impl VoiceBank {
                 let count = left.min(out.len() - written);
                 let source = &voice.clip[voice.pos..voice.pos + count];
                 for (mixed, sample) in out[written..written + count].iter_mut().zip(source) {
-                    *mixed += sample * voice.gain;
+                    *mixed += sample * voice.gain.advance();
                 }
                 voice.pos += count;
                 written += count;

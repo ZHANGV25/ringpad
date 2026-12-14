@@ -364,7 +364,7 @@ pub async fn rename_pad(
     pad_by_slot(&state, one)
 }
 
-/// Sets pad volume.
+/// Sets pad volume, also for the pad while it sounds.
 #[tauri::command]
 pub async fn set_pad_volume(
     app: AppHandle,
@@ -375,8 +375,10 @@ pub async fn set_pad_volume(
     let one = slot_one_based(slot)?;
     {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        session.pads.set_volume(one, volume).map_err(string_error)?;
+        // The engine first: saving waits for the disk, and the slider should be heard at once.
+        let heard = actions::set_pad_volume(&mut session, one, volume);
         save_pad_metadata(&state, &session.pads)?;
+        heard.map_err(string_error)?;
     }
     emit_pads(&app, &state)?;
     pad_by_slot(&state, one)
