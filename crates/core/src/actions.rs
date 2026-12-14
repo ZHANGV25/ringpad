@@ -155,7 +155,7 @@ pub fn grab(session: &mut Session) -> Result<ActionEvent, ActionError> {
     let clip = if trimmed.is_empty() {
         Vec::new()
     } else if session.even_loudness {
-        // The same order as for an added file: see [ven_out].
+        // The same order as for an added file: see [`even_out`].
         even_out(&raw, session.handle.rate())
     } else {
         normalize(&trimmed)
