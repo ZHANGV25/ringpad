@@ -100,8 +100,7 @@ Play modes. The engine has two lanes into the cable. The send player holds one s
 
 `stop_all()` and the stop hotkey stop both lanes. Clearing a pad or changing its mode stops that pad in whichever lane it plays, with the same short fade, and leaves other sounds alone.
 
-With audio stopped (stopped or 
-eedsSetup), the play and stop commands succeed and do nothing: there is no error, nothing starts late when audio comes back, and `Playback` reports nothing as playing. The status says why it is quiet.
+With audio stopped (`stopped` or `needsSetup`), the play and stop commands succeed and do nothing: there is no error, nothing starts late when audio comes back, and `Playback` reports nothing as playing. The status says why it is quiet.
 
 Pad volume. A pad's volume is applied as it plays, after even loudness (which is part of the pad's own sound) and before the limiter. So moving it changes a sounding pad by exactly that much, and a stack of pads turned up still stays under full scale.
 
