@@ -341,8 +341,11 @@ impl EngineHandle {
         }
     }
 
-    /// Puts a command in the queue and counts it. False when the queue is full.
+    /// Puts a command in the queue and counts it. False when the queue is full. The only way into
+    /// the queue, and each time the clips the audio thread is done with are taken out first: what
+    /// can be on its way back stays bounded, also while nothing else collects them.
     fn send(&mut self, command: EngineCommand) -> bool {
+        self.collect_garbage();
         let sent = self.commands.push(command).is_ok();
         if sent {
             self.asked_voices.sent = self.asked_voices.sent.wrapping_add(1);
@@ -553,32 +556,6 @@ pub(crate) enum EngineCommand {
     SetPadMuteMic { slot: usize, mute_mic: bool },
     StopSend,
     StopPreview,
-}
-
-pub(crate) struct VecRetire {
-    clips: [Option<Clip>; 2],
-}
-
-impl VecRetire {
-    pub(crate) fn new() -> Self {
-        Self {
-            clips: [None, None],
-        }
-    }
-
-    pub(crate) fn push(&mut self, clip: Clip) {
-        for slot in &mut self.clips {
-            if slot.is_none() {
-                *slot = Some(clip);
-                return;
-            }
-        }
-        std::mem::forget(clip);
-    }
-
-    pub(crate) fn into_clips(self) -> [Option<Clip>; 2] {
-        self.clips
-    }
 }
 
 pub(crate) fn add_fifo(out: &mut [f32], scratch: &mut [f32], fifo: Option<&mut SampleFifo>) {

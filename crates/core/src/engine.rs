@@ -8,7 +8,7 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use crate::clip::{empty_clip, Clip};
 use crate::dsp::StreamingResampler;
 use crate::engine_control::{
-    add_fifo, default_fifo, peak, AskedVoices, EngineCommand, SharedState, VecRetire, WaitingStops,
+    add_fifo, default_fifo, peak, AskedVoices, EngineCommand, SharedState, WaitingStops,
 };
 pub use crate::engine_control::{EngineCommandError, EngineConfig, EngineHandle, PeakMeters};
 use crate::fifo::SampleFifo;
@@ -17,7 +17,7 @@ use crate::limiter::Limiter;
 use crate::pads::PadSound;
 use crate::player::ClipPlayer;
 use crate::source_gain::{SourceGain, SETTLE_SECONDS};
-use crate::voices::VoiceBank;
+use crate::voices::{VoiceBank, MAX_VOICES};
 
 /// How long the pads keep making room after the voice goes quiet, so they do not swell back
 /// between words.
@@ -53,7 +53,15 @@ pub const PAD_UNMUTE_SECONDS: f32 = 0.150;
 pub const MIC_GATE_SECONDS: f32 = 0.005;
 
 const COMMAND_CAPACITY: usize = 64;
+/// Room for every clip the audio thread can hand back before the control thread takes them out,
+/// which it does each time before it sends a command. So at most these are on their way: what the
+/// engine holds, and what came with a full queue and the command after it.
 const RETIRED_CAPACITY: usize = 256;
+/// One clip a voice, and the loaded and the playing one of the send player and the preview.
+const HELD_CLIPS: usize = MAX_VOICES + 4;
+/// The most clips one command makes the engine hold: a preview is loaded and plays.
+const CLIPS_PER_COMMAND: usize = 2;
+const _: () = assert!(RETIRED_CAPACITY >= HELD_CLIPS + CLIPS_PER_COMMAND * (COMMAND_CAPACITY + 1));
 
 /// Platform-independent Ringpad audio engine owned by the audio thread.
 pub struct Engine {
@@ -91,7 +99,6 @@ pub struct Engine {
     mix_scratch: Vec<f32>,
     clip_scratch: Vec<f32>,
     mic_scratch: Vec<f32>,
-    retire_overflow: Vec<Option<Clip>>,
     now_seconds: f64,
 }
 
@@ -137,7 +144,6 @@ impl Engine {
             mix_scratch: vec![0.0; rate as usize + 4],
             clip_scratch: vec![0.0; rate as usize + 4],
             mic_scratch: vec![0.0; rate as usize + 4],
-            retire_overflow: (0..RETIRED_CAPACITY).map(|_| None).collect(),
             now_seconds: 0.0,
         };
         let handle = EngineHandle {
@@ -255,11 +261,11 @@ impl Engine {
         let was_playing = self.player.playing();
         self.player.pull_into(&mut self.clip_scratch[..out.len()]);
         let player_playing = was_playing || self.player.playing();
-        let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
+        let retired = &mut self.retired;
         let voices_playing = self
             .voices
             .mix_into(&mut self.clip_scratch[..out.len()], |clip| {
-                retire_into(retired, overflow, clip);
+                hand_back(retired, clip);
             });
         let clip_playing = player_playing || voices_playing;
         self.shared.sending.store(clip_playing, Ordering::Release);
@@ -353,7 +359,6 @@ impl Engine {
     }
 
     fn drain_commands(&mut self) {
-        self.flush_retired_overflow();
         while let Ok(command) = self.commands.pop() {
             self.taken = self.taken.wrapping_add(1);
             self.apply_command(command);
@@ -373,9 +378,10 @@ impl Engine {
             EngineCommand::PlaySend(clip) => self.play_send(clip),
             EngineCommand::PlayPadAlone(pad) => self.play_pad_alone(pad),
             EngineCommand::ReplaySend => {
-                let mut retired = VecRetire::new();
-                let replayed = self.player.replay_for_audio(|clip| retired.push(clip));
-                self.retire_all(retired);
+                let retired = &mut self.retired;
+                let replayed = self
+                    .player
+                    .replay_for_audio(|clip| hand_back(retired, clip));
                 if replayed {
                     self.stop_voices();
                 }
@@ -389,10 +395,9 @@ impl Engine {
             }
             EngineCommand::PlayPreview(clip) => self.play_preview(clip),
             EngineCommand::PlayVoice { pad, looped } => {
-                let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
-                self.voices.start(pad, looped, |clip| {
-                    retire_into(retired, overflow, clip);
-                });
+                let retired = &mut self.retired;
+                self.voices
+                    .start(pad, looped, |clip| hand_back(retired, clip));
                 self.shared.sending.store(true, Ordering::Release);
                 self.report_voices();
             }
@@ -412,62 +417,55 @@ impl Engine {
     }
 
     fn load_send(&mut self, clip: Clip) {
-        let mut retired = VecRetire::new();
+        let retired = &mut self.retired;
         self.player
-            .load_for_audio(clip, |old_clip| retired.push(old_clip));
-        self.retire_all(retired);
+            .load_for_audio(clip, |old_clip| hand_back(retired, old_clip));
     }
 
     fn play_send(&mut self, clip: Clip) {
-        let mut retired = VecRetire::new();
+        let retired = &mut self.retired;
         self.player
-            .play_once_for_audio(clip, |old_clip| retired.push(old_clip));
-        self.player_started(retired);
+            .play_once_for_audio(clip, |old_clip| hand_back(retired, old_clip));
+        self.player_started();
     }
 
     fn play_pad_alone(&mut self, pad: PadSound) {
-        let mut retired = VecRetire::new();
+        let retired = &mut self.retired;
         self.player
-            .play_pad_for_audio(pad, |old_clip| retired.push(old_clip));
-        self.player_started(retired);
+            .play_pad_for_audio(pad, |old_clip| hand_back(retired, old_clip));
+        self.player_started();
     }
 
-    fn player_started(&mut self, retired: VecRetire) {
+    fn player_started(&mut self) {
         self.shared.sending.store(true, Ordering::Release);
         self.shared.player_playing.store(true, Ordering::Release);
-        self.retire_all(retired);
         // The send player is the "one sound at a time" lane: what starts there plays alone.
         self.stop_voices();
     }
 
     /// Stops one pad in both lanes. The next block reports whether anything else still sounds.
     fn stop_pad(&mut self, slot: usize) {
-        let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
-        self.voices.stop_slot(slot, |clip| {
-            retire_into(retired, overflow, clip);
-        });
+        let retired = &mut self.retired;
+        self.voices.stop_slot(slot, |clip| hand_back(retired, clip));
         self.report_voices();
         self.player.stop_pad(slot);
     }
 
     fn stop_voices(&mut self) {
-        let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
-        self.voices.stop_all(|clip| {
-            retire_into(retired, overflow, clip);
-        });
+        let retired = &mut self.retired;
+        self.voices.stop_all(|clip| hand_back(retired, clip));
         self.report_voices();
     }
 
     fn play_preview(&mut self, clip: Clip) {
         let Some(preview) = self.preview.as_mut() else {
-            self.retire_clip(clip);
+            hand_back(&mut self.retired, clip);
             self.shared.previewing.store(false, Ordering::Release);
             return;
         };
-        let mut retired = VecRetire::new();
-        preview.play_for_audio(clip, |old_clip| retired.push(old_clip));
+        let retired = &mut self.retired;
+        preview.play_for_audio(clip, |old_clip| hand_back(retired, old_clip));
         self.shared.previewing.store(true, Ordering::Release);
-        self.retire_all(retired);
     }
 
     fn stop_send(&mut self) {
@@ -482,31 +480,6 @@ impl Engine {
             preview.stop();
         }
         self.shared.previewing.store(false, Ordering::Release);
-    }
-
-    fn retire_all(&mut self, retired: VecRetire) {
-        for clip in retired.into_clips().into_iter().flatten() {
-            self.retire_clip(clip);
-        }
-    }
-
-    fn retire_clip(&mut self, clip: Clip) {
-        retire_into(&mut self.retired, &mut self.retire_overflow, clip);
-    }
-
-    fn flush_retired_overflow(&mut self) {
-        for slot in &mut self.retire_overflow {
-            let Some(clip) = slot.take() else {
-                continue;
-            };
-            match self.retired.push(clip) {
-                Ok(()) => {}
-                Err(PushError::Full(clip)) => {
-                    *slot = Some(clip);
-                    return;
-                }
-            }
-        }
     }
 
     fn next_duck_gain(&mut self, clip_playing: bool) -> f32 {
@@ -558,22 +531,13 @@ impl Engine {
     }
 }
 
-/// Hands a clip the audio thread is done with to the control thread, which frees it. When the
-/// queue is full the clip waits in `overflow`; with that full too it is leaked rather than freed
-/// here, because freeing may block. An empty clip goes the same way: it has no samples, but its
-/// reference count is on the heap.
-fn retire_into(retired: &mut Producer<Clip>, overflow: &mut [Option<Clip>], clip: Clip) {
-    match retired.push(clip) {
-        Ok(()) => {}
-        Err(PushError::Full(clip)) => {
-            for slot in overflow {
-                if slot.is_none() {
-                    *slot = Some(clip);
-                    return;
-                }
-            }
-            std::mem::forget(clip);
-        }
+/// Hands a clip the audio thread is done with to the control thread, which frees it: freeing may
+/// block. An empty clip goes the same way: it has no samples, but its reference count is on the
+/// heap. There is always room, see [`RETIRED_CAPACITY`].
+fn hand_back(retired: &mut Producer<Clip>, clip: Clip) {
+    if let Err(PushError::Full(clip)) = retired.push(clip) {
+        debug_assert!(false, "more clips came back than can be on their way");
+        std::mem::forget(clip);
     }
 }
 

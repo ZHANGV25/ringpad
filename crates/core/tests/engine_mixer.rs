@@ -271,22 +271,6 @@ fn command_queue_reports_full_without_audio_drain() {
 }
 
 #[test]
-fn retired_clip_overflow_path_is_nonblocking_until_garbage_collection() {
-    let (mut engine, mut handle) = engine_pair(false, false, false, false);
-    for index in 0..300 {
-        handle
-            .load_send_clip(clip(&[index as f32]))
-            .expect("load after drain");
-        play_virtual(&mut engine, 1);
-    }
-    handle.collect_garbage();
-    handle
-        .load_send_clip(clip(&[1.0]))
-        .expect("queue remains usable");
-    play_virtual(&mut engine, 1);
-}
-
-#[test]
 fn ducking_scales_mic_while_clip_plays_and_releases_smoothly() {
     let mut config = EngineConfig::new(ENGINE_RATE, ENGINE_RATE, Some(ENGINE_RATE), ENGINE_RATE);
     config.monitoring = false;
