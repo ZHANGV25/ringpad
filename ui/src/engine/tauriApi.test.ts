@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SETTINGS, type SettingsPatch } from './types'
+import type { SettingsPatch } from './types'
 
 type Callback = (event: { payload: unknown }) => void
 
@@ -47,7 +47,7 @@ describe('tauri api', () => {
       [() => tauriApi.getSnapshot(), 'get_snapshot'],
       [() => tauriApi.listDevices(), 'list_devices'],
       [() => tauriApi.listAudioApps(), 'list_audio_apps'],
-      [() => tauriApi.updateSettings({ patch: { grabSeconds: 3 } }), 'update_settings', { patch: { grabSeconds: 3 } }],
+      [() => tauriApi.updateSettings({ patch: { grabSeconds: 3 } }), 'update_settings', { patch: { grabSeconds: 3 }, order: expect.anything() }],
       [() => tauriApi.grabClip(), 'grab_clip'],
       [() => tauriApi.previewClip(), 'preview_clip'],
       [() => tauriApi.sendClip(), 'send_clip'],
@@ -57,7 +57,7 @@ describe('tauri api', () => {
       [() => tauriApi.importPad({ slot: 0, path: 'a.wav' }), 'import_pad', { slot: 0, path: 'a.wav' }],
       [() => tauriApi.pickSoundFile(), 'pick_sound_file'],
       [() => tauriApi.renamePad({ slot: 0, name: 'A' }), 'rename_pad', { slot: 0, name: 'A' }],
-      [() => tauriApi.setPadVolume({ slot: 0, volume: 0.5 }), 'set_pad_volume', { slot: 0, volume: 0.5 }],
+      [() => tauriApi.setPadVolume({ slot: 0, volume: 0.5 }), 'set_pad_volume', { slot: 0, volume: 0.5, order: expect.anything() }],
       [() => tauriApi.setPadHotkey({ slot: 0, hotkey: null }), 'set_pad_hotkey', { slot: 0, hotkey: null }],
       [() => tauriApi.setPadMode({ slot: 3, mode: 'loop' }), 'set_pad_mode', { slot: 3, mode: 'loop' }],
       [() => tauriApi.setPadMuteMic({ slot: 3, muteMic: true }), 'set_pad_mute_mic', { slot: 3, muteMic: true }],
@@ -153,102 +153,52 @@ describe('selectEngineApi', () => {
   })
 })
 
-/**
- * The real backend runs commands side by side. Here the first save is slow, so a call sent while it
- * runs is saved before it. `saved` is what reached the disk, in order.
- */
-function slowFirstSave(): { saved: unknown[]; finishFirst: () => void } {
-  const saved: unknown[] = []
-  let finishFirst = (): void => undefined
-  const first = new Promise<void>((resolve) => {
-    finishFirst = resolve
-  })
-  let calls = 0
-  tauri.invoke.mockImplementation(async (_name: unknown, args: unknown) => {
-    calls += 1
-    if (calls === 1) await first
-    saved.push(args)
-    return args
-  })
-  return { saved, finishFirst }
+/** Every call that reached the backend, with its arguments. */
+function sentArgs(): unknown[] {
+  return tauri.invoke.mock.calls.map(([, args]) => args)
+}
+
+function orders(): Array<{ page: number; count: number }> {
+  return sentArgs().map((args) => (args as { order: { page: number; count: number } }).order)
 }
 
 describe('a slider dragged faster than the disk', () => {
-  it('never saves an older pad volume over a newer one', async () => {
-    const { saved, finishFirst } = slowFirstSave()
-    const drag = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4].map((volume) => tauriApi.setPadVolume({ slot: 0, volume }))
-    await flush()
-    finishFirst()
-    const results = await Promise.all(drag)
-    expect(saved.at(-1)).toEqual({ slot: 0, volume: 0.4 })
-    // The values in between were never heard, so they are not saved either.
-    expect(saved).toEqual([{ slot: 0, volume: 0.9 }, { slot: 0, volume: 0.4 }])
-    expect(results.at(-1)).toEqual({ slot: 0, volume: 0.4 })
+  /** The backend never answers: closing the window now must lose nothing. */
+  beforeEach(() => {
+    tauri.invoke.mockImplementation(() => new Promise(() => undefined))
   })
 
-  it('sends a value at once when nothing is being saved', async () => {
+  it('hands every pad volume to the backend at once', () => {
+    const volumes = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4]
+    for (const volume of volumes) void tauriApi.setPadVolume({ slot: 0, volume })
+    expect(sentArgs()).toEqual(volumes.map((volume) => ({ slot: 0, volume, order: expect.anything() })))
+  })
+
+  it('hands every setting to the backend at once', () => {
+    const patches: SettingsPatch[] = [{ sendVolume: 0.9 }, { sendVolume: 0.2 }, { ducking: true }, { ducking: false }]
+    for (const patch of patches) void tauriApi.updateSettings({ patch })
+    expect(sentArgs()).toEqual(patches.map((patch) => ({ patch, order: expect.anything() })))
+  })
+
+  it('numbers them, so the backend can tell which is the newest', () => {
     void tauriApi.setPadVolume({ slot: 0, volume: 0.9 })
-    expect(tauri.invoke).toHaveBeenCalledWith('set_pad_volume', { slot: 0, volume: 0.9 })
-    await flush()
-    void tauriApi.setPadVolume({ slot: 0, volume: 0.3 })
-    expect(tauri.invoke).toHaveBeenLastCalledWith('set_pad_volume', { slot: 0, volume: 0.3 })
+    void tauriApi.updateSettings({ patch: { sendVolume: 0.9 } })
+    void tauriApi.setPadVolume({ slot: 0, volume: 0.8 })
+    const [first, second, third] = orders()
+    expect([second?.count, third?.count]).toEqual([(first?.count ?? 0) + 1, (first?.count ?? 0) + 2])
+    expect(Number.isSafeInteger(first?.page)).toBe(true)
+    expect(new Set(orders().map((order) => order.page)).size).toBe(1)
   })
 
-  it('keeps the last value of every pad', async () => {
-    const { saved, finishFirst } = slowFirstSave()
-    const drag = [
-      tauriApi.setPadVolume({ slot: 0, volume: 0.9 }),
-      tauriApi.setPadVolume({ slot: 0, volume: 0.8 }),
-      tauriApi.setPadVolume({ slot: 1, volume: 0.7 }),
-      tauriApi.setPadVolume({ slot: 1, volume: 0.6 }),
-    ]
-    await flush()
-    finishFirst()
-    await Promise.all(drag)
-    expect(saved).toEqual([{ slot: 0, volume: 0.9 }, { slot: 0, volume: 0.8 }, { slot: 1, volume: 0.6 }])
-  })
-
-  it('never saves an older setting over a newer one, and drops no other setting', async () => {
-    const { saved, finishFirst } = slowFirstSave()
-    const patches: SettingsPatch[] = [
-      { sendVolume: 0.9 },
-      { sendVolume: 0.8 },
-      { sendVolume: 0.2 },
-      { hotkeys: { ...DEFAULT_SETTINGS.hotkeys, grab: 'f11' } },
-      { hotkeys: { ...DEFAULT_SETTINGS.hotkeys, grab: 'f11', send: 'f12' } },
-      { ducking: true },
-      { ducking: false },
-      { sendVolume: 0.3 },
-      { monitorVolume: 0.5 },
-    ]
-    const sent = patches.map((patch) => tauriApi.updateSettings({ patch }))
-    await flush()
-    finishFirst()
-    await Promise.all(sent)
-    // Only a slider's own next value replaces one that waits.
-    expect(saved).toEqual(patches.filter((patch) => patch.sendVolume !== 0.8).map((patch) => ({ patch })))
-  })
-
-  it('goes on after a save that failed', async () => {
-    tauri.invoke.mockImplementationOnce(async () => {
-      throw new Error('disk full')
-    })
-    const failed = tauriApi.setPadVolume({ slot: 0, volume: 0.9 })
-    const next = tauriApi.setPadVolume({ slot: 0, volume: 0.1 })
-    await expect(failed).rejects.toThrow('disk full')
-    await expect(next).resolves.toBe('ok')
-    expect(tauri.invoke).toHaveBeenLastCalledWith('set_pad_volume', { slot: 0, volume: 0.1 })
-  })
-
-  it('tells the caller of a skipped value when the save that replaced it fails', async () => {
-    const first = tauriApi.setPadVolume({ slot: 0, volume: 0.9 })
-    const skipped = tauriApi.setPadVolume({ slot: 0, volume: 0.5 })
-    const newest = tauriApi.setPadVolume({ slot: 0, volume: 0.1 })
-    tauri.invoke.mockImplementationOnce(async () => {
-      throw new Error('disk full')
-    })
-    const outcomes = await Promise.allSettled([first, skipped, newest])
-    expect(outcomes.map((outcome) => outcome.status)).toEqual(['fulfilled', 'rejected', 'rejected'])
-    expect(tauri.invoke).toHaveBeenCalledTimes(2)
+  it('gets a page number of its own when the window is opened again', async () => {
+    void tauriApi.setPadVolume({ slot: 0, volume: 0.9 })
+    vi.resetModules()
+    vi.setSystemTime(Date.now() + 1000)
+    const reopened = await import('./tauriApi')
+    void reopened.tauriApi.setPadVolume({ slot: 0, volume: 0.8 })
+    const [before, after] = orders()
+    expect(after?.page).not.toBe(before?.page)
+    expect(after?.count).toBe(1)
+    vi.useRealTimers()
   })
 })

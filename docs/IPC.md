@@ -50,7 +50,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `list_devices() -> DeviceInfo[]`
 - `list_audio_apps() -> AudioApp[]`
 - `mic_users() -> MicUser[]`: apps recording from any microphone right now, from each input endpoint's active audio sessions. `MicUser`: `{ pid, exe, name, mic, ringpad }`; `mic` is the microphone's name and `ringpad` is true when it is Ringpad's (the recording side of the virtual cable Ringpad plays into, such as CABLE Output). Discord records in a call or on its Voice & Video page; games record with voice chat on. Setup uses it to tick off "Discord can hear Ringpad", or to say which other mic Discord is on.
-- `update_settings({ patch }) -> Settings`
+- `update_settings({ patch, order }) -> Settings`: `order` is described under `set_pad_volume`.
 - `grab_clip() -> ClipInfo`
 - `preview_clip()`
 - `send_clip()`: plays the clip (the last `grab_clip`) to the cable. Playing a pad or the test tone never replaces the clip, so `send_clip` and `save_clip_to_pad` still use it afterwards.
@@ -60,10 +60,10 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `import_pad({ slot, path }) -> PadInfo`: the pad is called after the file, unless the person typed the name it has.
 - `pick_sound_file() -> string | null`: opens Windows' file picker for a WAV, MP3, OGG or FLAC file; `null` when it is closed without one. Clicking an empty pad with no clip calls it, then `import_pad`.
 - `rename_pad({ slot, name }) -> PadInfo`: an empty name, or `Pad N`, gives the name back, so the next sound brings its own. `pads.json` keeps whether a name was typed in `nameTyped`; a file without it counts every name but `Pad N` as typed.
-- `set_pad_volume({ slot, volume }) -> PadInfo`: also changes the pad while it sounds, in every play mode. The new level is reached within 8 ms, as a ramp and not a jump, so a dragged slider does not click.
+- `set_pad_volume({ slot, volume, order }) -> PadInfo`: also changes the pad while it sounds, in every play mode. The new level is reached within 8 ms, as a ramp and not a jump, so a dragged slider does not click.
 - `set_pad_hotkey({ slot, hotkey }) -> PadInfo`
 - `set_pad_mode({ slot, mode }) -> PadInfo`: `mode` is `restart`, `overlap`, `stop` or `loop`. Stops the pad if it is playing, so a running loop is not left without a press to stop it.
-- `set_pad_volume` and `update_settings` calls must not overlap: commands run side by side, so a later one can finish first. The UI sends each kind one at a time and, for a slider, skips to its newest value (`ui/src/engine/inOrder.ts`).
+- `order` is `{ page, count }`: `page` differs each time the page loads, and `count` grows with every `set_pad_volume` and `update_settings` the page sends. Commands run side by side, so a later one can arrive first; the backend keeps the newest value of each pad volume and each setting (`app/src/changes.rs`). The UI sends every change at once and never holds one back, because what waits in the web view is lost when the window closes. While a slider is dragged the backend skips the values that a newer one overtook.
 - `set_pad_mute_mic({ slot, muteMic }) -> PadInfo`: also takes effect for the pad while it sounds.
 - `clear_pad({ slot })`
 - `begin_key_capture()`

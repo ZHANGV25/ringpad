@@ -13,6 +13,7 @@ use ringpad_windows::{
 };
 
 use crate::audio_backend::{AudioBackend, RunningAudio, WindowsAudio};
+use crate::changes::Newest;
 use crate::dto::{ClipInfo, EngineStatus};
 use crate::pads_store::PadsStore;
 use crate::paths::AppPaths;
@@ -42,6 +43,8 @@ pub struct AppState {
     pub status: Mutex<EngineStatus>,
     /// Talk controller.
     pub talk: Mutex<crate::talk::TalkController>,
+    /// The newest change of each value the web view sends in a row.
+    pub newest: Newest,
 }
 
 /// Runtime pieces that must be stopped explicitly.
@@ -129,6 +132,7 @@ impl AppState {
             last_clip: Mutex::new(None),
             status: Mutex::new(EngineStatus::Starting),
             talk: Mutex::new(talk),
+            newest: Newest::default(),
         }
     }
 }

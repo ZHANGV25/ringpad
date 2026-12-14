@@ -142,13 +142,12 @@ pub fn save_pad_metadata(
     store.save(&state.paths.pads_json).map_err(string_error)
 }
 
-/// Emits the pads array.
+/// Emits the pads array. Commands run side by side, so it is read and sent in one go: the last one
+/// sent is then always the newest.
 pub fn emit_pads(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let session = state.runtime.session.lock().map_err(lock_error)?;
     let store = state.pads_store.lock().map_err(lock_error)?.clone();
-    let pads = {
-        let session = state.runtime.session.lock().map_err(lock_error)?;
-        dto::pads_info(&session.pads, &store, session.handle.rate())
-    };
+    let pads = dto::pads_info(&session.pads, &store, session.handle.rate());
     emit(app, "pads", pads);
     Ok(())
 }

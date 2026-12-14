@@ -4,15 +4,16 @@ use ringpad_core::actions;
 use ringpad_core::clip::clip_from_vec;
 use ringpad_core::delayed::Sound;
 use ringpad_core::keys::is_valid_key_name;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt as _;
 
+use crate::changes::{self, change_settings, Changed, Order};
 use crate::command_support::{
-    self, apply_autostart, apply_live_settings, emit, lock_error, needs_audio_restart,
-    next_clip_id, pad_by_slot, set_status, slot_one_based, string_error, virtual_capture_hint,
+    self, emit, lock_error, needs_audio_restart, next_clip_id, pad_by_slot, set_status,
+    slot_one_based, string_error, virtual_capture_hint,
 };
 use crate::dto::{self, AudioApp, ClipInfo, DeviceInfo, MicUser, PadInfo, Snapshot};
 use crate::import;
@@ -121,36 +122,28 @@ pub async fn mic_users(state: State<'_, AppState>) -> Result<Vec<MicUser>, Strin
     Ok(users)
 }
 
-/// Updates settings by JSON patch.
+/// Updates settings by JSON patch. `order` says which of two patches is the newer one.
 #[tauri::command]
 pub async fn update_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    patch: Value,
+    patch: Map<String, Value>,
+    order: Order,
 ) -> Result<settings::Settings, String> {
-    let (previous, next) = {
-        let mut current = state.settings.lock().map_err(lock_error)?;
-        let previous = current.clone();
-        let next = settings::apply_patch(&current, patch).map_err(string_error)?;
-        let pads = state.pads_store.lock().map_err(lock_error)?.clone();
-        validate_talk_pad_conflicts(&next, &pads)?;
-        settings::save(&state.paths.settings_json, &next).map_err(string_error)?;
-        *current = next.clone();
-        (previous, next)
+    let report = |settings: &settings::Settings, talk| {
+        if let Some(talk) = talk {
+            emit_talk(&app, state.inner(), talk);
+        }
+        emit(&app, "settings", settings.clone());
     };
-    apply_live_settings(&state, &previous, &next);
-    if let Some(talk) = state.talk.lock().map_err(lock_error)?.apply_settings(&next) {
-        emit_talk(&app, state.inner(), talk);
-    }
-    apply_autostart(&previous, &next)?;
-    if needs_audio_restart(&previous, &next) {
+    let Changed { previous, settings } = change_settings(&state, patch, order, report)?;
+    if needs_audio_restart(&previous, &settings) {
         // None: another restart began since, and took these settings with it.
         if let Some(status) = state.runtime.start_audio(&state.settings, &state.paths) {
             set_status(&app, &state, status);
         }
     }
-    emit(&app, "settings", next.clone());
-    Ok(next)
+    Ok(settings)
 }
 
 /// Captures a clip from recent history.
@@ -321,23 +314,19 @@ pub async fn rename_pad(
     pad_by_slot(&state, one)
 }
 
-/// Sets pad volume, also for the pad while it sounds.
+/// Sets pad volume, also for the pad while it sounds. `order` says which of two is the newer one.
 #[tauri::command]
 pub async fn set_pad_volume(
     app: AppHandle,
     state: State<'_, AppState>,
     slot: usize,
     volume: f32,
+    order: Order,
 ) -> Result<PadInfo, String> {
     let one = slot_one_based(slot)?;
-    {
-        let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        // The engine first: saving waits for the disk, and the slider should be heard at once.
-        let heard = actions::set_pad_volume(&mut session, one, volume);
-        save_pad_metadata(&state, &session.pads)?;
-        heard.map_err(string_error)?;
+    if changes::set_pad_volume(&state, one, volume, order)? {
+        emit_pads(&app, &state)?;
     }
-    emit_pads(&app, &state)?;
     pad_by_slot(&state, one)
 }
 
@@ -516,33 +505,4 @@ pub async fn open_clips_folder(app: AppHandle, state: State<'_, AppState>) -> Re
             None::<&str>,
         )
         .map_err(string_error)
-}
-
-fn validate_talk_pad_conflicts(
-    settings: &settings::Settings,
-    pads: &crate::pads_store::PadsStore,
-) -> Result<(), String> {
-    for pad in &pads.pads {
-        let Some(hotkey) = pad.hotkey.as_deref() else {
-            continue;
-        };
-        if settings
-            .hotkeys
-            .talk
-            .as_deref()
-            .is_some_and(|talk| talk.eq_ignore_ascii_case(hotkey))
-        {
-            return Err(format!("Talk key {hotkey} conflicts with a pad hotkey"));
-        }
-        if settings
-            .game_talk_keys
-            .iter()
-            .any(|key| key.eq_ignore_ascii_case(hotkey))
-        {
-            return Err(format!(
-                "Game talk key {hotkey} conflicts with a pad hotkey"
-            ));
-        }
-    }
-    Ok(())
 }
