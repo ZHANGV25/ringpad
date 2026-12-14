@@ -44,8 +44,34 @@ pub struct PadSlot {
     pub hotkey: Option<String>,
     /// What a press does.
     pub mode: PlayMode,
+    /// Whether the person's mic goes quiet while this pad sounds.
+    pub mute_mic: bool,
     /// Immutable clip buffer.
     pub clip: Clip,
+}
+
+/// A pad on its way to the engine: what to play and how, without the name and the key, which the
+/// audio thread has no use for and could not free.
+pub struct PadSound {
+    /// One-based slot number.
+    pub slot: usize,
+    /// What to play.
+    pub clip: Clip,
+    /// Playback volume from 0 to 1.
+    pub volume: f32,
+    /// Whether the mic goes quiet while it sounds.
+    pub mute_mic: bool,
+}
+
+impl From<&PadSlot> for PadSound {
+    fn from(pad: &PadSlot) -> Self {
+        Self {
+            slot: pad.number,
+            clip: pad.clip.clone(),
+            volume: pad.volume,
+            mute_mic: pad.mute_mic,
+        }
+    }
 }
 
 /// Pad bank containing eight one-based slots.
@@ -85,6 +111,7 @@ impl PadBank {
             volume: 1.0,
             hotkey: None,
             mode: PlayMode::default(),
+            mute_mic: false,
             clip,
         });
         Ok(())
@@ -135,6 +162,16 @@ impl PadBank {
         self.check(slot)?;
         if let Some(pad) = self.slots[slot - 1].as_mut() {
             pad.mode = mode;
+        }
+        Ok(())
+    }
+
+    /// Sets whether the mic goes quiet while a filled slot sounds; empty slots are ignored after
+    /// bounds checking.
+    pub fn set_mute_mic(&mut self, slot: usize, mute_mic: bool) -> Result<(), PadError> {
+        self.check(slot)?;
+        if let Some(pad) = self.slots[slot - 1].as_mut() {
+            pad.mute_mic = mute_mic;
         }
         Ok(())
     }

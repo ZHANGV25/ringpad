@@ -1,5 +1,5 @@
 import type { EngineApi, FileDropEvent, Unsubscribe } from './api'
-import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type Snapshot, type TalkState } from './types'
+import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type ShownStatus, type Snapshot, type TalkState } from './types'
 import type { EventName, EventPayloads, Listener } from './fakeEvents'
 import { nextTalkState, talkEqual, validateTalkSettings } from './fakeTalk'
 import { hotkeyAction, type HotkeyAction } from './fakeHotkeys'
@@ -32,11 +32,13 @@ export class FakeEngineApi implements EngineApi {
   private livePeaks: number[] = []
   private apps = makeApps()
   private devices: DeviceInfo[]
-  private status: EngineStatus = { kind: 'running', sourceLabel: 'your headphones' }
+  private status: ShownStatus = { number: 1, kind: 'running', sourceLabel: 'your headphones' }
   private settings: Settings
   private talk: TalkState = cloneTalk(DEFAULT_TALK)
   private clip: ClipInfo | null = null
   private pads: Array<PadInfo | null> = Array.from({ length: 8 }, () => null)
+  /** Pads whose name the person typed. A new sound leaves it alone. */
+  private typedNames: ReadonlySet<number> = new Set()
   private playback: Playback = { sending: false, previewing: false, saveArmed: false }
   private keyCapture = false
   private heldKeys = new Set<string>()
@@ -81,6 +83,7 @@ export class FakeEngineApi implements EngineApi {
 
   async getSnapshot(): Promise<Snapshot> {
     return {
+      page: 1,
       version: '0.1.0',
       backend: 'fake',
       status: this.status,
@@ -179,12 +182,21 @@ export class FakeEngineApi implements EngineApi {
     if (!this.clip) {
       throw new Error('No clip to save')
     }
-    const pad = makePad(slot, `Pad ${slot + 1}`, this.clip.seconds, this.clip.peaks, DEFAULT_PAD_HOTKEYS[slot] ?? null)
-    this.pads = this.pads.map((current, index) => (index === slot ? pad : current))
+    const pad = this.putSound(slot, `Pad ${slot + 1}`, this.clip.seconds, this.clip.peaks)
     this.playback = { ...this.playback, saveArmed: false }
     this.emit('pads', clonePads(this.pads))
     this.emit('playback', { ...this.playback })
     return clonePad(pad)
+  }
+
+  /** Puts a sound on a pad. Like the real engine, a pad that had one keeps its volume, key, mode, mic switch and a typed name. */
+  private putSound(slot: number, name: string, seconds: number, peaks: number[]): PadInfo {
+    const fresh = makePad(slot, name, seconds, peaks, DEFAULT_PAD_HOTKEYS[slot] ?? null)
+    const before = this.pads[slot]
+    const named = this.typedNames.has(slot) ? {} : { name }
+    const pad = before ? { ...before, ...named, seconds: fresh.seconds, peaks: fresh.peaks } : fresh
+    this.pads = this.pads.map((current, index) => (index === slot ? pad : current))
+    return pad
   }
 
   async playPad({ slot }: { slot: number }): Promise<void> {
@@ -214,7 +226,14 @@ export class FakeEngineApi implements EngineApi {
     const next = { ...pad, mode }
     this.pads = this.pads.map((current, index) => (index === slot ? next : current))
     // A loop that is running would have no press left to stop it.
-    this.endVoice(slot)
+    this.endPad(slot)
+    this.emit('pads', clonePads(this.pads))
+    return clonePad(next)
+  }
+
+  async setPadMuteMic({ slot, muteMic }: { slot: number; muteMic: boolean }): Promise<PadInfo> {
+    const next = { ...requirePad(this.pads, slot), muteMic }
+    this.pads = this.pads.map((current, index) => (index === slot ? next : current))
     this.emit('pads', clonePads(this.pads))
     return clonePad(next)
   }
@@ -229,6 +248,12 @@ export class FakeEngineApi implements EngineApi {
     if (!this.voices.has(slot)) return
     this.stopVoice(slot)
     this.emit('playback', { ...this.playback })
+  }
+
+  /** Stops a pad wherever it plays: over other sounds, or alone. */
+  private endPad(slot: number): void {
+    this.endVoice(slot)
+    if (this.playback.sending && this.playback.pad === slot) this.endSending()
   }
 
   private stopVoices(): void {
@@ -250,9 +275,7 @@ export class FakeEngineApi implements EngineApi {
 
   async importPad({ slot, path }: { slot: number; path: string }): Promise<PadInfo> {
     const name = cleanName(path) || `Pad ${slot + 1}`
-    const made = makePad(slot, name, 2.8, makePeaks(120, slot + 9, this.random), DEFAULT_PAD_HOTKEYS[slot] ?? null)
-    const pad = { ...made, mode: this.pads[slot]?.mode ?? made.mode }
-    this.pads = this.pads.map((current, index) => (index === slot ? pad : current))
+    const pad = this.putSound(slot, name, 2.8, makePeaks(120, slot + 9, this.random))
     this.emit('pads', clonePads(this.pads))
     return clonePad(pad)
   }
@@ -266,10 +289,17 @@ export class FakeEngineApi implements EngineApi {
 
   async renamePad({ slot, name }: { slot: number; name: string }): Promise<PadInfo> {
     const pad = requirePad(this.pads, slot)
-    const next = { ...pad, name: name.trim() || `Pad ${slot + 1}` }
+    const own = `Pad ${slot + 1}`
+    const next = { ...pad, name: name.trim() || own }
+    if (next.name !== pad.name) this.noteTypedName(slot, next.name !== own)
     this.pads = this.pads.map((current, index) => (index === slot ? next : current))
     this.emit('pads', clonePads(this.pads))
     return clonePad(next)
+  }
+
+  private noteTypedName(slot: number, typed: boolean): void {
+    const others = [...this.typedNames].filter((other) => other !== slot)
+    this.typedNames = new Set(typed ? [...others, slot] : others)
   }
 
   async setPadVolume({ slot, volume }: { slot: number; volume: number }): Promise<PadInfo> {
@@ -289,7 +319,8 @@ export class FakeEngineApi implements EngineApi {
   }
 
   async clearPad({ slot }: { slot: number }): Promise<void> {
-    this.endVoice(slot)
+    this.endPad(slot)
+    this.noteTypedName(slot, false)
     this.pads = this.pads.map((current, index) => (index === slot ? null : current))
     this.emit('pads', clonePads(this.pads))
   }
@@ -420,8 +451,8 @@ export class FakeEngineApi implements EngineApi {
   }
 
   simulateStatus(status: EngineStatus): void {
-    this.status = { ...status }
-    this.emit('status', status)
+    this.status = { ...status, number: this.status.number + 1 }
+    this.emit('status', this.status)
   }
 
   /**
@@ -529,14 +560,17 @@ export class FakeEngineApi implements EngineApi {
     this.stopVoices()
     this.clipHolding = true
     if (this.sendingTimer !== null) window.clearTimeout(this.sendingTimer)
-    this.sendingTimer = window.setTimeout(() => {
-      this.sendingTimer = null
-      this.playback = { ...this.playback, sending: false, pad: null }
-      this.emit('playback', { ...this.playback })
-      this.releaseClipAfterTail()
-    }, seconds * 1000)
+    this.sendingTimer = window.setTimeout(() => this.endSending(), seconds * 1000)
     this.emit('playback', { ...this.playback })
     this.recomputeTalk()
+  }
+
+  private endSending(): void {
+    if (this.sendingTimer !== null) window.clearTimeout(this.sendingTimer)
+    this.sendingTimer = null
+    this.playback = { ...this.playback, sending: false, pad: null }
+    this.emit('playback', { ...this.playback })
+    this.releaseClipAfterTail()
   }
 
   private releaseClipAfterTail(): void {

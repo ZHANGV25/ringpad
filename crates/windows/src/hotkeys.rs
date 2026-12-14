@@ -175,6 +175,12 @@ pub fn physical_key_down(key: &str) -> bool {
     win::physical_key_down(key)
 }
 
+/// Counts a key as up whose release Raw Input never reported, so its next press is reported.
+#[cfg(windows)]
+pub fn forget_key(key: &str) {
+    win::forget_key(key);
+}
+
 /// Raw Input listener.
 #[cfg(not(windows))]
 pub struct HotkeyListener;
@@ -193,6 +199,10 @@ impl HotkeyListener {
     /// Stops the listener.
     pub fn stop(self) {}
 }
+
+/// Counts a key as up whose release Raw Input never reported, so its next press is reported.
+#[cfg(not(windows))]
+pub fn forget_key(_key: &str) {}
 
 /// Returns whether a real hardware key is currently held according to Raw Input.
 #[cfg(not(windows))]

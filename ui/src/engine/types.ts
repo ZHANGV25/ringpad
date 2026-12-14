@@ -85,6 +85,9 @@ export type EngineStatus =
   | { kind: 'stopped'; reason: string }
   | { kind: 'needsSetup'; reason: string }
 
+/** The number goes up with each change: of two statuses the one with the higher number is the newer. */
+export type ShownStatus = EngineStatus & { number: number }
+
 export interface ClipInfo {
   id: string
   seconds: number
@@ -110,6 +113,8 @@ export interface PadInfo {
   volume: number
   hotkey: string | null
   mode: PlayMode
+  /** Whether the person's mic goes quiet while this pad sounds. */
+  muteMic: boolean
   peaks: number[]
 }
 
@@ -136,9 +141,11 @@ export interface TalkState {
 }
 
 export interface Snapshot {
+  /** This page's number. The backend counts up, so it can tell a closed window's changes from a newer one's. */
+  page: number
   version: string
   backend: string
-  status: EngineStatus
+  status: ShownStatus
   settings: Settings
   devices: DeviceInfo[]
   clip: ClipInfo | null

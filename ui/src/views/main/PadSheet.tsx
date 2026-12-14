@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { PLAY_MODES, type PadInfo, type PlayMode } from '../../engine/types'
-import { Segmented, Sheet, Slider } from '../../components/controls'
+import { Segmented, Sheet, Slider, Toggle } from '../../components/controls'
 import { TrashIcon } from '../../components/icons'
 import { useEngine } from '../../state/EngineProvider'
 import { HotkeyRow } from '../SettingsHotkeys'
@@ -26,7 +26,7 @@ export const MODE_HINTS: Record<PlayMode, string> = {
   loop: 'Repeats over other sounds until you press again.',
 }
 
-/** Rename, volume, play mode, hotkey and clear for one pad. */
+/** Rename, volume, play mode, mic, hotkey and clear for one pad. */
 export function PadSheet({ pad, slot, close }: PadSheetProps) {
   const { api } = useEngine()
   const [name, setName] = useState(pad.name)
@@ -72,6 +72,12 @@ export function PadSheet({ pad, slot, close }: PadSheetProps) {
           {MODE_HINTS[pad.mode]}
         </span>
       </div>
+      <Toggle
+        checked={pad.muteMic}
+        label="Mute my mic while this pad plays"
+        hint="Your mic comes back when the sound stops."
+        onChange={(muteMic) => void api.setPadMuteMic({ slot, muteMic })}
+      />
       <div className="hotkey-list">
         <HotkeyRow label="Hotkey" target={{ kind: 'pad', slot }} value={pad.hotkey} />
       </div>

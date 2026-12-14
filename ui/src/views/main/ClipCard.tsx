@@ -170,7 +170,7 @@ function SaveSheet({ close }: SaveSheetProps) {
           </button>
         ))}
       </div>
-      <span className="hint">Saving over a pad replaces its sound.</span>
+      <span className="hint">Saving over a pad replaces its sound. A name you typed stays.</span>
     </Sheet>
   )
 }

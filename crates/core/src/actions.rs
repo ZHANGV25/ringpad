@@ -1,16 +1,18 @@
 //! Control-thread actions for clipping, sending, stopping, and pads.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use thiserror::Error;
 
 use crate::clip::{clip_from_vec, Clip};
 use crate::clip_files::{load_wav, save_wav, timestamped_path, ClipFileError};
 use crate::controls::SaveArm;
+use crate::delayed::{AskedPlay, AskedPlays, Sound};
 use crate::dsp::{normalize, trim_silence};
 use crate::engine::{EngineCommandError, EngineHandle};
 use crate::loudness::even_out;
-use crate::pads::{PadBank, PadError, PlayMode};
+use crate::pads::{PadBank, PadError, PadSound, PlayMode};
 
 /// Default grab duration in seconds.
 pub const DEFAULT_GRAB_SECONDS: f32 = 5.0;
@@ -82,6 +84,8 @@ pub enum ActionEvent {
         /// One-based slot number.
         slot: usize,
     },
+    /// The play was cancelled before it started.
+    Cancelled,
     /// The requested pad was empty.
     EmptyPad {
         /// One-based slot number.
@@ -124,10 +128,13 @@ pub struct Session {
     pub clips_dir: Option<PathBuf>,
     /// Optional directory for saved pads.
     pub slots_dir: Option<PathBuf>,
-    /// The pad (1-based) the send player last started, or `None` when it last started the clip.
+    /// The pad (1-based) the send player last started, or `None` when it last started the clip or
+    /// the test tone.
     pub playing_pad: Option<usize>,
     /// Bring each new clip to an even loudness ([crate::loudness]) instead of to a peak level.
     pub even_loudness: bool,
+    /// Plays asked for that start a moment later, see [`ask`].
+    pub asked: AskedPlays,
 }
 
 impl Session {
@@ -143,6 +150,7 @@ impl Session {
             slots_dir: None,
             playing_pad: None,
             even_loudness: false,
+            asked: AskedPlays::default(),
         }
     }
 }
@@ -182,7 +190,8 @@ pub fn grab(session: &mut Session) -> Result<ActionEvent, ActionError> {
 
 /// Stops both the send and preview players.
 pub fn stop_all(session: &mut Session) -> Result<ActionEvent, ActionError> {
-    session.handle.stop_all()?;
+    session.asked.cancel_all();
+    session.handle.stop_all();
     session.playing_pad = None;
     Ok(ActionEvent::Stopped)
 }
@@ -192,10 +201,85 @@ pub fn send_last(session: &mut Session) -> Result<ActionEvent, ActionError> {
     if session.handle.current_send_clip().is_empty() {
         return Ok(ActionEvent::NoClipYet);
     }
-    session.handle.stop_preview()?;
+    session.handle.stop_preview();
     session.handle.replay_send_clip()?;
     session.playing_pad = None;
     Ok(ActionEvent::SendingClip)
+}
+
+/// Sends `clip`, which was loaded when the person asked. When another one is loaded by now, that one
+/// stays loaded, and its preview plays on.
+fn send_asked(session: &mut Session, clip: Clip) -> Result<ActionEvent, ActionError> {
+    if Arc::ptr_eq(&clip, &session.handle.current_send_clip()) {
+        return send_last(session);
+    }
+    session.handle.play_send_clip(clip)?;
+    session.playing_pad = None;
+    Ok(ActionEvent::SendingClip)
+}
+
+/// Plays a sound that is neither the clip nor a pad (the test tone), alone. The clip stays loaded.
+pub fn play_tone(session: &mut Session, tone: Clip) -> Result<(), ActionError> {
+    session.handle.play_send_clip(tone)?;
+    session.playing_pad = None;
+    Ok(())
+}
+
+/// Notes that `sound` was asked for now, to start it with [`play_asked`] a moment later. A stop, a
+/// restart of the audio, or clearing the pad or changing its mode before then cancels it.
+///
+/// `None` when there is nothing to start: audio is stopped, there is no such sound, or this is the
+/// second press of a pad that a second press stops. That one is done here, whether the pad sounds or
+/// still waits.
+pub fn ask(session: &mut Session, sound: Sound) -> Option<AskedPlay> {
+    if session.handle.audio_stopped() {
+        return None;
+    }
+    let (mode, clip) = match sound {
+        // The clip plays alone, as a pad in this mode does.
+        Sound::Clip => (PlayMode::Restart, session.handle.current_send_clip()),
+        Sound::Pad(slot) => {
+            let pad = session.pads.get(slot).ok()??;
+            (pad.mode, Arc::clone(&pad.clip))
+        }
+    };
+    if sound == Sound::Clip && clip.is_empty() {
+        return None;
+    }
+    match (sound, mode) {
+        (_, PlayMode::Restart) => session.asked.cancel_all(),
+        (Sound::Pad(slot), PlayMode::Stop | PlayMode::Loop) => {
+            if session.asked.cancel_pad(slot) {
+                return None;
+            }
+            // One that plays alone cuts this pad before its turn comes, so then this is a start.
+            if !session.asked.one_plays_alone() && session.handle.pad_voice_playing(slot) {
+                session.handle.stop_pad(slot);
+                return None;
+            }
+        }
+        _ => {}
+    }
+    let alone = mode == PlayMode::Restart;
+    Some(session.asked.ask(sound, clip, alone))
+}
+
+/// Starts a play from [`ask`] with the sound it was asked for, and before it whatever was asked for
+/// earlier and still waits. Does nothing when it was cancelled since, or started along with a later
+/// one.
+pub fn play_asked(session: &mut Session, asked: AskedPlay) -> Result<ActionEvent, ActionError> {
+    let mut result = Ok(ActionEvent::Cancelled);
+    for play in session.asked.take_up_to(asked) {
+        let event = match play.sound() {
+            Sound::Clip => send_asked(session, play.clip),
+            Sound::Pad(slot) => start_pad(session, slot, Some(play.clip)),
+        };
+        // One that fails does not keep the next from starting, and is not hidden by it either.
+        if result.is_ok() {
+            result = event;
+        }
+    }
+    result
 }
 
 /// Toggles save-arm state.
@@ -242,29 +326,77 @@ pub fn save_current_to_pad(session: &mut Session, slot: usize) -> Result<ActionE
 /// Plays a pad at its stored volume, the way its [`PlayMode`] says. A pad that stops on a second
 /// press, or loops, is stopped when it is already playing.
 pub fn play_pad(session: &mut Session, slot: usize) -> Result<ActionEvent, ActionError> {
-    let Some(pad) = session.pads.get(slot)?.cloned() else {
+    start_pad(session, slot, None)
+}
+
+/// [`play_pad`], with the sound the pad had when it was pressed if that was a moment ago.
+fn start_pad(
+    session: &mut Session,
+    slot: usize,
+    asked: Option<Clip>,
+) -> Result<ActionEvent, ActionError> {
+    let Some((mode, mut sound)) = session
+        .pads
+        .get(slot)?
+        .map(|pad| (pad.mode, PadSound::from(pad)))
+    else {
         return Ok(ActionEvent::EmptyPad { slot });
     };
-    if pad.mode != PlayMode::Restart {
-        let toggles = matches!(pad.mode, PlayMode::Stop | PlayMode::Loop);
+    if let Some(clip) = asked {
+        sound.clip = clip;
+    }
+    if mode != PlayMode::Restart {
+        let toggles = matches!(mode, PlayMode::Stop | PlayMode::Loop);
         if toggles && session.handle.pad_voice_playing(slot) {
-            session.handle.stop_pad_voices(slot)?;
+            session.handle.stop_pad(slot);
             return Ok(ActionEvent::StoppedPad { slot });
         }
-        let looped = pad.mode == PlayMode::Loop;
         session
             .handle
-            .play_pad_voice(pad.clip, pad.volume, slot, looped)?;
+            .play_pad_voice(sound, mode == PlayMode::Loop)?;
         return Ok(ActionEvent::PlayingPad { slot });
     }
-    if (pad.volume - 1.0).abs() <= f32::EPSILON {
-        session.handle.play_send_clip(pad.clip)?;
-    } else {
-        let scaled: Vec<f32> = pad.clip.iter().map(|sample| sample * pad.volume).collect();
-        session.handle.play_send_clip(clip_from_vec(scaled))?;
-    }
+    session.handle.play_pad_alone(sound)?;
     session.playing_pad = Some(slot);
     Ok(ActionEvent::PlayingPad { slot })
+}
+
+/// Changes what a press does to a pad, and stops the pad if it sounds: a running loop would
+/// otherwise have no press left to stop it.
+pub fn set_pad_mode(session: &mut Session, slot: usize, mode: PlayMode) -> Result<(), ActionError> {
+    session.pads.set_mode(slot, mode)?;
+    session.asked.cancel_pad(slot);
+    session.handle.stop_pad(slot);
+    Ok(())
+}
+
+/// Empties a pad, and stops it if it sounds.
+pub fn clear_pad(session: &mut Session, slot: usize) -> Result<(), ActionError> {
+    session.pads.clear(slot)?;
+    session.asked.cancel_pad(slot);
+    session.handle.stop_pad(slot);
+    Ok(())
+}
+
+/// Sets a pad's volume, for its next press and for wherever it sounds now. The pad keeps the new
+/// volume even when the engine cannot be told.
+pub fn set_pad_volume(session: &mut Session, slot: usize, volume: f32) -> Result<(), ActionError> {
+    session.pads.set_volume(slot, volume)?;
+    if let Some(volume) = session.pads.get(slot)?.map(|pad| pad.volume) {
+        session.handle.set_pad_volume(slot, volume)?;
+    }
+    Ok(())
+}
+
+/// Sets whether the mic goes quiet while a pad sounds, also for the pad while it sounds now.
+pub fn set_pad_mute_mic(
+    session: &mut Session,
+    slot: usize,
+    mute_mic: bool,
+) -> Result<(), ActionError> {
+    session.pads.set_mute_mic(slot, mute_mic)?;
+    session.handle.set_pad_mute_mic(slot, mute_mic)?;
+    Ok(())
 }
 
 /// Loads saved slot WAV files from `slots_dir`.

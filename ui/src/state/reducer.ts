@@ -2,10 +2,10 @@ import { DEFAULT_TALK } from '../engine/types'
 import type {
   ClipInfo,
   DeviceInfo,
-  EngineStatus,
   PadInfo,
   Playback,
   Settings,
+  ShownStatus,
   Snapshot,
   TalkState,
 } from '../engine/types'
@@ -19,7 +19,7 @@ export interface EngineState {
   loaded: boolean
   version: string
   backend: string
-  status: EngineStatus
+  status: ShownStatus
   settings: Settings | null
   devices: DeviceInfo[]
   clip: ClipInfo | null
@@ -32,7 +32,7 @@ export interface EngineState {
 
 export type EngineAction =
   | { type: 'snapshot'; snapshot: Snapshot }
-  | { type: 'status'; status: EngineStatus }
+  | { type: 'status'; status: ShownStatus }
   | { type: 'settings'; settings: Settings }
   | { type: 'devices'; devices: DeviceInfo[] }
   | { type: 'clip'; clip: ClipInfo }
@@ -46,7 +46,7 @@ export const initialEngineState: EngineState = {
   loaded: false,
   version: '',
   backend: '',
-  status: { kind: 'starting' },
+  status: { number: 0, kind: 'starting' },
   settings: null,
   devices: [],
   clip: null,
@@ -57,6 +57,11 @@ export const initialEngineState: EngineState = {
   notice: null,
 }
 
+/** Events and snapshots can arrive the wrong way round, so an older status never replaces a newer one. */
+function newest(shown: ShownStatus, next: ShownStatus): ShownStatus {
+  return next.number < shown.number ? shown : next
+}
+
 export function engineReducer(state: EngineState, action: EngineAction): EngineState {
   switch (action.type) {
     case 'snapshot':
@@ -65,7 +70,7 @@ export function engineReducer(state: EngineState, action: EngineAction): EngineS
         loaded: true,
         version: action.snapshot.version,
         backend: action.snapshot.backend,
-        status: action.snapshot.status,
+        status: newest(state.status, action.snapshot.status),
         settings: action.snapshot.settings,
         devices: action.snapshot.devices,
         clip: action.snapshot.clip,
@@ -75,7 +80,7 @@ export function engineReducer(state: EngineState, action: EngineAction): EngineS
         virtualCaptureHint: action.snapshot.virtualCaptureHint,
       }
     case 'status':
-      return { ...state, status: action.status }
+      return { ...state, status: newest(state.status, action.status) }
     case 'settings':
       return { ...state, settings: action.settings }
     case 'devices':

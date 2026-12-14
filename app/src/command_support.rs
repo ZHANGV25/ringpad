@@ -6,9 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::dto::{self, EngineStatus, PadInfo, Playback, TalkState};
+use crate::dto::{self, PadInfo, Playback, ShownStatus, TalkState};
 use crate::runtime::AppState;
 use crate::settings;
+use crate::shown_status::show_status;
 
 /// Small event payload for error messages.
 #[derive(Clone, Serialize)]
@@ -41,9 +42,9 @@ pub fn emit_playback(app: &AppHandle, state: &AppState) {
     }
 }
 
-/// Emits talk state and syncs the engine mic gate.
-pub fn emit_talk(app: &AppHandle, state: &AppState, talk: TalkState) {
-    state.runtime.set_mic_open(talk.mic_open);
+/// Tells the window about the talk state. Call it while the talk controller is still locked, so the
+/// last state sent is the newest one. The mic itself does not wait for this.
+pub fn emit_talk(app: &AppHandle, talk: TalkState) {
     emit(app, "talk", talk);
 }
 
@@ -87,16 +88,41 @@ pub fn playback_from_session(session: &ringpad_core::actions::Session) -> Playba
     }
 }
 
-/// Applies metadata, persists pads, emits pads, and returns one pad.
-pub fn update_saved_pad(app: &AppHandle, state: &AppState, slot: usize) -> Result<PadInfo, String> {
+/// Finishes saving the clip to a pad (one-based): puts back what belongs to the pad and not to its
+/// sound, and writes it to disk. Call it under the same session lock as the save, so nothing else
+/// writes the bare new pad to disk in between.
+///
+/// A name the person typed stays. Any other goes with the old sound: a clip has no name of its own,
+/// so the pad is called what it would be if it had been empty.
+pub fn finish_saved_pad(
+    state: &AppState,
+    session: &mut ringpad_core::actions::Session,
+    slot: usize,
+) -> Result<(), String> {
     {
-        let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        let store = state.pads_store.lock().map_err(lock_error)?.clone();
+        let mut store = state.pads_store.lock().map_err(lock_error)?;
+        store.set_filled_defaults(slot, "");
         store.apply_to_bank(&mut session.pads);
-        save_pad_metadata(state, &session.pads)?;
     }
-    emit_pads(app, state)?;
-    pad_by_slot(state, slot)
+    save_pad_metadata(state, &session.pads)
+}
+
+/// Gives a filled pad the name the person typed.
+pub fn rename_pad(
+    state: &AppState,
+    session: &mut ringpad_core::actions::Session,
+    slot: usize,
+    name: &str,
+) -> Result<(), String> {
+    if session.pads.get(slot).map_err(string_error)?.is_none() {
+        return Ok(());
+    }
+    {
+        let mut store = state.pads_store.lock().map_err(lock_error)?;
+        store.set_typed_name(slot, name);
+        store.apply_to_bank(&mut session.pads);
+    }
+    save_pad_metadata(state, &session.pads)
 }
 
 /// Persists filled core pad metadata.
@@ -111,18 +137,18 @@ pub fn save_pad_metadata(
             metadata.volume = pad.volume;
             metadata.hotkey = pad.hotkey;
             metadata.play_mode = pad.mode.into();
+            metadata.mute_mic = pad.mute_mic;
         }
     }
     store.save(&state.paths.pads_json).map_err(string_error)
 }
 
-/// Emits the pads array.
+/// Emits the pads array. Commands run side by side, so it is read and sent in one go: the last one
+/// sent is then always the newest.
 pub fn emit_pads(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let session = state.runtime.session.lock().map_err(lock_error)?;
     let store = state.pads_store.lock().map_err(lock_error)?.clone();
-    let pads = {
-        let session = state.runtime.session.lock().map_err(lock_error)?;
-        dto::pads_info(&session.pads, &store, session.handle.rate())
-    };
+    let pads = dto::pads_info(&session.pads, &store, session.handle.rate());
     emit(app, "pads", pads);
     Ok(())
 }
@@ -185,37 +211,17 @@ pub fn needs_audio_restart(previous: &settings::Settings, next: &settings::Setti
 }
 
 /// Restarts audio when a device change affects it, then reports the new status.
-pub fn on_devices_changed(
-    app: &AppHandle,
-    state: &AppState,
-    devices: &[ringpad_windows::DeviceInfo],
-) {
-    let settings = match state.settings.lock() {
-        Ok(settings) => settings.clone(),
-        Err(error) => return log::warn!("device change ignored: {error}"),
-    };
-    let pads = match state.pads_store.lock() {
-        Ok(pads) => pads.clone(),
-        Err(error) => return log::warn!("device change ignored: {error}"),
-    };
-    if let Some(status) = state
-        .runtime
-        .refresh_audio(&settings, &state.paths, &pads, devices)
-    {
-        set_status(app, state, status);
+pub fn on_devices_changed(app: &AppHandle, state: &AppState) {
+    let restarted = state.runtime.refresh_audio(&state.settings, &state.paths);
+    if restarted.is_some() {
+        show_status(state, |status| emit_status(app, status));
         emit_playback(app, state);
     }
 }
 
-/// Stores and emits engine status.
-pub fn set_status(app: &AppHandle, state: &AppState, status: EngineStatus) {
-    if let Ok(mut current) = state.status.lock() {
-        if *current != status {
-            log::info!("audio status: {status:?}");
-        }
-        *current = status.clone();
-    }
-    emit(app, "status", status);
+/// Tells the window about the audio status. For [`crate::shown_status`] to call.
+pub fn emit_status(app: &AppHandle, status: &ShownStatus) {
+    emit(app, "status", status.clone());
 }
 
 /// Returns the capture-side virtual cable hint.
@@ -233,17 +239,6 @@ pub fn slot_one_based(slot: usize) -> Result<usize, String> {
         Ok(slot + 1)
     } else {
         Err(format!("slot {slot} is out of range 0..=7"))
-    }
-}
-
-/// Cleans a pad name.
-#[must_use]
-pub fn clean_pad_name(name: String, slot: usize) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        format!("Pad {slot}")
-    } else {
-        trimmed.to_string()
     }
 }
 
@@ -279,4 +274,79 @@ pub fn lock_error<T>(error: std::sync::PoisonError<T>) -> String {
 /// Converts display errors to strings.
 pub fn string_error(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ringpad_core::actions::{play_pad, play_tone, send_last, Session};
+    use ringpad_core::clip::{clip_from_vec, Clip};
+    use ringpad_core::engine::{Engine, EngineConfig};
+    use ringpad_core::pads::PlayMode;
+
+    const BLOCK: usize = 480;
+
+    fn sound(blocks: usize) -> Clip {
+        clip_from_vec(vec![0.1; BLOCK * blocks])
+    }
+
+    fn render(engine: &mut Engine, blocks: usize) {
+        for _ in 0..blocks {
+            engine.render_virtual_mic(&mut [0.0; BLOCK]);
+        }
+    }
+
+    /// Pad 1 plays alone for five blocks, pad 2 loops over other sounds, and a clip is loaded.
+    fn board() -> (Engine, Session) {
+        let (engine, handle) = Engine::new(EngineConfig::new(48_000, 48_000, None, 48_000));
+        let mut session = Session::new(handle);
+        session.handle.load_send_clip(sound(50)).expect("load");
+        for slot in [1, 2] {
+            session.pads.store(slot, sound(5), "pad").expect("store");
+        }
+        session.pads.set_mode(2, PlayMode::Loop).expect("mode");
+        (engine, session)
+    }
+
+    fn lit(session: &Session) -> Vec<usize> {
+        let shown = playback_from_session(session).pads_playing;
+        (0..shown.len()).filter(|slot| shown[*slot]).collect()
+    }
+
+    #[test]
+    fn the_test_tone_lights_up_no_pad() {
+        // The last pad had ended, or is cut off by the tone.
+        for blocks_before_the_tone in [10, 2] {
+            let (mut engine, mut session) = board();
+            play_pad(&mut session, 1).expect("play");
+            render(&mut engine, 1);
+            assert_eq!(lit(&session), [0]);
+            render(&mut engine, blocks_before_the_tone);
+
+            play_tone(&mut session, sound(50)).expect("tone");
+            render(&mut engine, 1);
+            let playback = playback_from_session(&session);
+            assert!(playback.sending);
+            assert_eq!(playback.pad, None);
+            assert!(lit(&session).is_empty(), "{:?}", lit(&session));
+        }
+    }
+
+    #[test]
+    fn pads_and_the_clip_still_show_as_they_did_around_a_tone() {
+        let (mut engine, mut session) = board();
+        play_tone(&mut session, sound(50)).expect("tone");
+        play_pad(&mut session, 2).expect("over the tone");
+        render(&mut engine, 1);
+        assert_eq!(lit(&session), [1]);
+        play_pad(&mut session, 1).expect("cuts both");
+        render(&mut engine, 1);
+        assert_eq!(lit(&session), [0]);
+        assert_eq!(playback_from_session(&session).pad, Some(0));
+        play_tone(&mut session, sound(1)).expect("tone");
+        send_last(&mut session).expect("the clip is still loaded");
+        render(&mut engine, 3);
+        assert!(playback_from_session(&session).sending);
+        assert!(lit(&session).is_empty());
+    }
 }

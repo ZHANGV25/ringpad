@@ -69,6 +69,20 @@ test.describe('play modes', () => {
     await expect(padKey(page, 2)).not.toHaveClass(/\bplaying\b/)
   })
 
+  test('the volume slider works on a pad that is playing, and leaves it playing', async ({ page }) => {
+    await setMode(page, 0, 'Loop')
+    await pressKey(page, 'f1')
+    await expect(padKey(page, 0)).toHaveClass(/\bplaying\b/)
+    const sheet = await openPadSheet(page, 0)
+    const volume = sheet.getByRole('slider', { name: 'Volume' })
+    await volume.focus()
+    await page.keyboard.press('Home')
+    await expect.poll(async () => (await enginePads(page))[0]?.volume).toBe(0)
+    await page.keyboard.press('End')
+    await expect.poll(async () => (await enginePads(page))[0]?.volume).toBe(1)
+    await expect(padKey(page, 0)).toHaveClass(/\bplaying\b/)
+  })
+
   test('a Stop pad stops on the second press of its key', async ({ page }) => {
     await setMode(page, 0, 'Stop')
     await pressKey(page, 'f1')

@@ -69,8 +69,27 @@ struct InputState {
     sender: Sender<HotkeyEvent>,
     raw_keyboard: Option<Sender<RawKeyboardEvent>>,
     raw_mouse: Option<Sender<RawMouseEvent>>,
-    pressed: [bool; 256],
-    physical_keys: HashSet<String>,
+    held: HeldKeys,
+}
+
+/// The real keys and buttons that are down, by name.
+#[derive(Default)]
+struct HeldKeys(HashSet<String>);
+
+impl HeldKeys {
+    /// Notes a key as down or up. False for the repeats Windows sends while a key is held.
+    fn changed(&mut self, key: &str, down: bool) -> bool {
+        if down {
+            return self.0.insert(key.to_string());
+        }
+        self.0.remove(key);
+        true
+    }
+
+    /// Notes a key as up whose release was never seen.
+    fn forget(&mut self, key: &str) {
+        self.0.remove(key);
+    }
 }
 
 fn input_thread(
@@ -93,8 +112,7 @@ fn input_thread(
             sender,
             raw_keyboard,
             raw_mouse,
-            pressed: [false; 256],
-            physical_keys: HashSet::new(),
+            held: HeldKeys::default(),
         });
     } else {
         return;
@@ -241,21 +259,8 @@ fn emit_keyboard(vkey: u16, scan_code: u16, flags: u16, injected: bool) {
             flags,
         });
     }
-    if !injected {
-        if down {
-            state.physical_keys.insert(key.clone());
-        } else {
-            state.physical_keys.remove(&key);
-        }
-        let index = usize::from(vkey.min(255));
-        if down {
-            if state.pressed[index] {
-                return;
-            }
-            state.pressed[index] = true;
-        } else {
-            state.pressed[index] = false;
-        }
+    if !injected && !state.held.changed(&key, down) {
+        return;
     }
     let _ = state.sender.send(HotkeyEvent {
         key,
@@ -284,11 +289,7 @@ fn emit_mouse(flags: u16, injected: bool) {
     }
     for (key, down) in mouse_events_from_button_flags(flags) {
         if !injected {
-            if down {
-                state.physical_keys.insert(key.clone());
-            } else {
-                state.physical_keys.remove(&key);
-            }
+            state.held.changed(&key, down);
         }
         let _ = state.sender.send(HotkeyEvent {
             key,
@@ -302,12 +303,16 @@ pub fn physical_key_down(key: &str) -> bool {
     INPUT_STATE
         .lock()
         .ok()
-        .and_then(|state| {
-            state
-                .as_ref()
-                .map(|state| state.physical_keys.contains(key))
-        })
+        .and_then(|state| state.as_ref().map(|state| state.held.0.contains(key)))
         .unwrap_or(false)
+}
+
+pub fn forget_key(key: &str) {
+    if let Ok(mut state) = INPUT_STATE.lock() {
+        if let Some(state) = state.as_mut() {
+            state.held.forget(key);
+        }
+    }
 }
 
 fn post_stop(hwnd: isize) {
@@ -332,4 +337,23 @@ fn clear_input_state() {
 
 fn wide_null(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_key_is_news_once_and_again_after_a_release_that_never_came() {
+        let mut keys = HeldKeys::default();
+        assert!(keys.changed("f11", true));
+        assert!(!keys.changed("f11", true), "Windows repeats a held key");
+        // Its own key, though Windows gives both the same code.
+        assert!(keys.changed("lshift", true));
+        assert!(keys.changed("rshift", true));
+        assert!(keys.changed("f11", false));
+        assert!(keys.changed("f11", true));
+        keys.forget("f11");
+        assert!(keys.changed("f11", true), "the first press after it counts");
+    }
 }

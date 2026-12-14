@@ -3,7 +3,6 @@ import type {
   CableInstall,
   ClipInfo,
   DeviceInfo,
-  EngineStatus,
   Meters,
   MicUser,
   PadInfo,
@@ -11,6 +10,7 @@ import type {
   PlayMode,
   Settings,
   SettingsPatch,
+  ShownStatus,
   Snapshot,
   TalkState,
 } from './types'
@@ -48,6 +48,7 @@ export interface EngineApi {
   setPadVolume(args: { slot: number; volume: number }): Promise<PadInfo>
   setPadHotkey(args: { slot: number; hotkey: string | null }): Promise<PadInfo>
   setPadMode(args: { slot: number; mode: PlayMode }): Promise<PadInfo>
+  setPadMuteMic(args: { slot: number; muteMic: boolean }): Promise<PadInfo>
   clearPad(args: { slot: number }): Promise<void>
   beginKeyCapture(): Promise<void>
   cancelKeyCapture(): Promise<void>
@@ -56,7 +57,7 @@ export interface EngineApi {
   openClipsFolder(): Promise<void>
   testTalkKeys(): Promise<void>
   installVirtualMic(): Promise<CableInstall>
-  onStatus(handler: (status: EngineStatus) => void): Unsubscribe
+  onStatus(handler: (status: ShownStatus) => void): Unsubscribe
   onMeters(handler: (meters: Meters) => void): Unsubscribe
   onLive(handler: (payload: { peaks: number[] }) => void): Unsubscribe
   onClip(handler: (clip: ClipInfo) => void): Unsubscribe

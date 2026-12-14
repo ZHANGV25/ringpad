@@ -182,6 +182,7 @@ fn recording_nothing_is_never_the_headphones() {
         ducking: true,
         history_seconds: 30.0,
         forward_source: true,
+        mic_open: Default::default(),
     };
     let engine = config.engine_config(Some("phones"));
     assert!(!engine.recording_headphones);
@@ -244,6 +245,7 @@ fn service_config(source: SourceSpec, headphones: Option<&str>) -> ServiceConfig
         ducking: true,
         history_seconds: 45.0,
         forward_source: false,
+        mic_open: Default::default(),
     }
 }
 

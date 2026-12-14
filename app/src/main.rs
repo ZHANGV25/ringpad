@@ -1,6 +1,8 @@
 // Hide the console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio_backend;
+mod changes;
 mod command_support;
 mod commands;
 mod dto;
@@ -9,10 +11,12 @@ mod import;
 mod logging;
 mod pads_store;
 mod paths;
+mod play;
 mod pump;
 mod retention;
 mod runtime;
 mod settings;
+mod shown_status;
 mod talk;
 mod tray;
 mod virtual_mic;
@@ -53,6 +57,7 @@ fn main() {
             commands::rename_pad,
             commands::set_pad_volume,
             commands::set_pad_mode,
+            commands::set_pad_mute_mic,
             commands::set_pad_hotkey,
             commands::clear_pad,
             commands::begin_key_capture,
@@ -99,23 +104,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     repair_startup_entry(&settings);
     let start_minimized = settings.start_minimized || launched_minimized();
     let state = AppState::new(paths, settings, pads);
-    let status = {
-        let settings = state.settings.lock().map(|settings| settings.clone());
-        let pads = state.pads_store.lock().map(|pads| pads.clone());
-        match (settings, pads) {
-            (Ok(settings), Ok(pads)) => state.runtime.start_audio(&settings, &state.paths, &pads),
-            (Err(error), _) => dto::EngineStatus::Stopped {
-                reason: error.to_string(),
-            },
-            (_, Err(error)) => dto::EngineStatus::Stopped {
-                reason: error.to_string(),
-            },
-        }
-    };
-    log::info!("audio status: {status:?}");
-    if let Ok(mut current) = state.status.lock() {
-        *current = status;
-    }
+    let _ = state.runtime.start_audio(&state.settings, &state.paths);
+    // No window is open yet, and one that opens asks for it.
+    shown_status::show_status(&state, |_| ());
     app.manage(state);
 
     let state = handle.state::<AppState>();
@@ -124,11 +115,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let watcher_app = handle.clone();
     if let Err(error) = state.runtime.start_watcher(move |devices| {
-        command_support::on_devices_changed(
-            &watcher_app,
-            watcher_app.state::<AppState>().inner(),
-            &devices,
-        );
+        command_support::on_devices_changed(&watcher_app, watcher_app.state::<AppState>().inner());
         let dto: Vec<_> = devices.into_iter().map(dto::DeviceInfo::from).collect();
         let _ = watcher_app.emit("devices", dto);
     }) {

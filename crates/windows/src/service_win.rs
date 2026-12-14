@@ -66,7 +66,7 @@ fn audio_thread(
             return;
         }
     };
-    running.store(true, Ordering::Release);
+    let on_air = OnAir::begin(running, reason);
     let _ = ready.send(Ok(streams.source_pid));
 
     let mut source_bytes = vec![0_u8; SCRATCH_FRAMES * BYTES_PER_FRAME];
@@ -133,10 +133,7 @@ fn audio_thread(
     };
     stop_streams(&streams);
     mmcss_revert(mmcss);
-    running.store(false, Ordering::Release);
-    if let Ok(mut reason) = reason.lock() {
-        *reason = Some(exit_reason);
-    }
+    on_air.end(exit_reason);
 }
 
 struct Streams {

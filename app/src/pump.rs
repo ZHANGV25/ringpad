@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::command_support::{emit_talk, playback_from_session, LivePayload};
-use crate::dto::{self, EngineStatus, Playback};
+use crate::command_support::{emit_status, emit_talk, playback_from_session, LivePayload};
+use crate::dto::{self, Playback};
 use crate::runtime::AppState;
+use crate::shown_status::tick_status;
 
 /// Starts the app event pump.
 pub fn start(app: AppHandle) {
@@ -18,7 +19,6 @@ pub fn start(app: AppHandle) {
 
 fn pump_loop(app: AppHandle) {
     let mut last_playback = None::<Playback>;
-    let mut last_status = None::<EngineStatus>;
     let mut live = Vec::<f32>::new();
     let mut next_live = Instant::now();
     let mut next_status = Instant::now();
@@ -41,6 +41,7 @@ fn pump_loop(app: AppHandle) {
             let Ok(mut session) = state.runtime.session.lock() else {
                 continue;
             };
+            session.handle.send_waiting_stops();
             session.handle.collect_garbage();
             let meters = dto::Meters::from(session.handle.meters());
             let playback = playback_from_session(&session);
@@ -58,13 +59,10 @@ fn pump_loop(app: AppHandle) {
             last_playback = Some(playback);
             let _ = app.emit("playback", playback);
         }
-        let talk = state
-            .talk
-            .lock()
-            .ok()
-            .and_then(|mut talk| talk.tick(crate::commands::now_seconds(), playback.sending));
-        if let Some(talk) = talk {
-            emit_talk(&app, state.inner(), talk);
+        if let Ok(mut talk) = state.talk.lock() {
+            if let Some(talk) = talk.tick(crate::commands::now_seconds(), playback.sending) {
+                emit_talk(&app, talk);
+            }
         }
         if Instant::now() >= next_live {
             next_live = Instant::now() + Duration::from_millis(100);
@@ -84,44 +82,7 @@ fn pump_loop(app: AppHandle) {
         }
         if Instant::now() >= next_status {
             next_status = Instant::now() + Duration::from_secs(2);
-            let status = status_tick(state.inner());
-            if last_status.as_ref() != Some(&status) {
-                last_status = Some(status.clone());
-                if let Ok(mut current) = state.status.lock() {
-                    *current = status.clone();
-                }
-                let _ = app.emit("status", status);
-            }
+            tick_status(state.inner(), |status| emit_status(&app, status));
         }
     }
-}
-
-fn status_tick(state: &AppState) -> EngineStatus {
-    let pads = match state.pads_store.lock() {
-        Ok(pads) => pads.clone(),
-        Err(error) => {
-            return EngineStatus::Stopped {
-                reason: error.to_string(),
-            }
-        }
-    };
-    if let Some(status) = state.runtime.retry_audio(&state.paths, &pads) {
-        return status;
-    }
-    let settings = state.settings.lock().map(|settings| settings.clone());
-    if let Some(status) = settings.ok().and_then(|settings| {
-        state
-            .runtime
-            .rebind_closed_app(&settings, &state.paths, &pads)
-    }) {
-        return status;
-    }
-    // With no service running, the status from the last start (say "No virtual cable
-    // found") is still the right one to show.
-    let current = state
-        .status
-        .lock()
-        .map(|status| status.clone())
-        .unwrap_or(EngineStatus::Starting);
-    state.runtime.audio_status().unwrap_or(current)
 }

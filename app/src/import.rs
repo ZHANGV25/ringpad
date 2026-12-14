@@ -79,8 +79,8 @@ pub fn import_pad_file(
     };
     let slot_path = slots_dir.join(format!("slot{slot}.wav"));
     save_wav(&samples, IMPORT_RATE, slot_path)?;
-    bank.store(slot, clip_from_vec(samples), stem.clone())?;
-    metadata.set_filled_defaults(slot, stem);
+    bank.store(slot, clip_from_vec(samples), stem.as_str())?;
+    metadata.set_filled_defaults(slot, &stem);
     metadata.apply_to_bank(bank);
     Ok(())
 }
@@ -313,18 +313,18 @@ mod tests {
     }
 
     #[test]
-    fn a_new_sound_on_a_pad_keeps_the_pads_play_mode() {
+    fn a_new_sound_on_a_pad_keeps_the_pads_play_mode_and_mic_setting() {
         let dir = tempfile::tempdir().expect("tempdir");
         let source = dir.path().join("tone.wav");
         save_wav(&tone(0.2, 0.2), IMPORT_RATE, &source).expect("save wav");
         let mut bank = PadBank::new();
         let mut store = PadsStore::default();
         store.get_mut(2).expect("slot").play_mode = crate::pads_store::PlayModeSetting::Loop;
+        store.get_mut(2).expect("slot").mute_mic = true;
         import_pad_file(&source, 2, dir.path(), &mut bank, &mut store, true).expect("import");
-        assert_eq!(
-            bank.get(2).expect("bounds").expect("filled").mode,
-            ringpad_core::pads::PlayMode::Loop
-        );
+        let pad = bank.get(2).expect("bounds").expect("filled");
+        assert_eq!(pad.mode, ringpad_core::pads::PlayMode::Loop);
+        assert!(pad.mute_mic);
     }
 
     /// Pitch over the middle half of `samples` (48 kHz): rising zero crossings, placed between

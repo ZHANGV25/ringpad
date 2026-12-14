@@ -89,6 +89,8 @@ pub struct PadInfo {
     pub hotkey: Option<String>,
     /// What a press does: restart, overlap, stop or loop.
     pub mode: PlayModeSetting,
+    /// Whether the mic goes quiet while the pad sounds.
+    pub mute_mic: bool,
     /// Waveform peaks.
     pub peaks: Vec<f32>,
 }
@@ -165,16 +167,29 @@ pub enum EngineStatus {
     },
 }
 
+/// The audio status on its way to the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShownStatus {
+    /// Goes up with each change. A snapshot can get to the window after the event of a newer
+    /// status, and the window keeps the one with the higher number.
+    pub number: u64,
+    /// What is shown.
+    #[serde(flatten)]
+    pub status: EngineStatus,
+}
+
 /// Snapshot returned at UI startup.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// The number of the page that asked, for the changes it sends (`changes::Order`).
+    pub page: u64,
     /// App version.
     pub version: &'static str,
     /// Backend name.
     pub backend: &'static str,
     /// Current audio status.
-    pub status: EngineStatus,
+    pub status: ShownStatus,
     /// Current settings.
     pub settings: Settings,
     /// Audio devices.
@@ -256,6 +271,7 @@ pub fn pad_info(slot: &PadSlot, rate: u32) -> PadInfo {
         volume: slot.volume,
         hotkey: slot.hotkey.clone(),
         mode: slot.mode.into(),
+        mute_mic: slot.mute_mic,
         peaks: peaks(&slot.clip, 48),
     }
 }
@@ -328,6 +344,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pad_tells_the_ui_whether_it_mutes_the_mic() {
+        let mut bank = PadBank::new();
+        bank.store(2, clip_from_vec(vec![0.1; 8]), "x")
+            .expect("store");
+        let sent = |bank: &PadBank| {
+            let pads = pads_info(bank, &PadsStore::default(), 48_000);
+            serde_json::to_value(&pads).expect("json")[1]["muteMic"].clone()
+        };
+        assert_eq!(sent(&bank), false);
+        bank.set_mute_mic(2, true).expect("mute");
+        assert_eq!(sent(&bank), true);
+    }
+
+    #[test]
     fn device_conversion_uses_contract_names() {
         let dto = DeviceInfo::from(ringpad_windows::DeviceInfo {
             id: "id".to_string(),
@@ -338,5 +368,19 @@ mod tests {
         });
         assert_eq!(dto.direction, "output");
         assert_eq!(dto.virtual_cable, Some("vbcable"));
+    }
+
+    #[test]
+    fn a_shown_status_has_its_number_next_to_what_it_says() {
+        let shown = ShownStatus {
+            number: 3,
+            status: EngineStatus::Running {
+                source_label: "Discord".to_string(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&shown).expect("json"),
+            serde_json::json!({ "number": 3, "kind": "running", "sourceLabel": "Discord" })
+        );
     }
 }

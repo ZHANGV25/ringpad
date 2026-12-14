@@ -48,6 +48,11 @@ pub trait KeyOutput: Send {
     fn holding(&self) -> Vec<String>;
     /// Returns true for keys this output sent recently.
     fn recently_sent(&self, key: &str) -> bool;
+    /// Whether Windows shows a key as down now. `None` for a key it cannot be asked about.
+    fn is_down(&self, key: &str) -> Option<bool>;
+    /// Whether the keyboard is with something other than this desktop: the PC is locked, or a
+    /// Windows password prompt or the screen saver is up. No key is seen or pressed here then.
+    fn away(&self) -> bool;
 }
 
 /// Returns the OS output target for a Ringpad key name.
@@ -231,6 +236,14 @@ impl KeyOutput for KeyPresser {
     }
 
     fn recently_sent(&self, _key: &str) -> bool {
+        false
+    }
+
+    fn is_down(&self, _key: &str) -> Option<bool> {
+        None
+    }
+
+    fn away(&self) -> bool {
         false
     }
 }
