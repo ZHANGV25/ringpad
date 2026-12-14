@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::dto::{self, EngineStatus, PadInfo, Playback, TalkState};
+use crate::dto::{self, PadInfo, Playback, ShownStatus, TalkState};
 use crate::runtime::AppState;
 use crate::settings;
 use crate::shown_status::show_status;
@@ -220,7 +220,7 @@ pub fn on_devices_changed(app: &AppHandle, state: &AppState) {
 }
 
 /// Tells the window about the audio status. For [`crate::shown_status`] to call.
-pub fn emit_status(app: &AppHandle, status: &EngineStatus) {
+pub fn emit_status(app: &AppHandle, status: &ShownStatus) {
     emit(app, "status", status.clone());
 }
 

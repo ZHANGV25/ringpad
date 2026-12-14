@@ -28,6 +28,8 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 
 `EngineStatus`: `{ kind: 'starting' }`, `{ kind: 'running', sourceLabel }`, `{ kind: 'waiting', sourceLabel }`, `{ kind: 'stopped', reason }`, or `{ kind: 'needsSetup', reason }`. `waiting` means Ringpad records one app that is closed: audio still runs, so the mic passes through and clips and pads still play, and recording starts on its own when the app opens. If the recorded app closes while Ringpad runs, the status turns to `waiting` within a few seconds and recording picks up the app's new process when it opens again.
 
+`ShownStatus`: an `EngineStatus` with a `number` next to its `kind`. The number goes up with each change. A snapshot can arrive after the `status` event of a newer status, so the UI keeps the one with the higher number.
+
 `ClipInfo`: `id`, `seconds`, `peaks` with 120 values, `savedPath`.
 
 `PadInfo`: `slot` from `0` to `7`, `name`, `seconds`, `volume`, `hotkey`, `mode`, `muteMic`, `peaks` with 48 values.
@@ -40,7 +42,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 
 `Playback`: `sending`, `previewing`, `saveArmed`, `pad` (a 0-based pad being sent, or `null` when the clip is or nothing is), `padsPlaying` (eight booleans by slot: every pad sounding now, several when pads overlap). While the clip is going out `pad` is `null` even if pads play over it.
 
-`Snapshot`: page, version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk. `page` is the number of the page that asked; see `order` under `set_pad_volume`.
+`Snapshot`: page, version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk. `page` is the number of the page that asked; see `order` under `set_pad_volume`. `status` is a `ShownStatus`.
 
 `CableInstall`: `installed | declined | needsRestart`.
 
@@ -76,7 +78,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 
 ## Events
 
-- `status: EngineStatus`
+- `status: ShownStatus`
 - `meters: Meters`
 - `live: { peaks: number[] }`
 - `clip: ClipInfo`

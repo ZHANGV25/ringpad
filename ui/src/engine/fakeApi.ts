@@ -1,5 +1,5 @@
 import type { EngineApi, FileDropEvent, Unsubscribe } from './api'
-import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type Snapshot, type TalkState } from './types'
+import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type ShownStatus, type Snapshot, type TalkState } from './types'
 import type { EventName, EventPayloads, Listener } from './fakeEvents'
 import { nextTalkState, talkEqual, validateTalkSettings } from './fakeTalk'
 import { hotkeyAction, type HotkeyAction } from './fakeHotkeys'
@@ -32,7 +32,7 @@ export class FakeEngineApi implements EngineApi {
   private livePeaks: number[] = []
   private apps = makeApps()
   private devices: DeviceInfo[]
-  private status: EngineStatus = { kind: 'running', sourceLabel: 'your headphones' }
+  private status: ShownStatus = { number: 1, kind: 'running', sourceLabel: 'your headphones' }
   private settings: Settings
   private talk: TalkState = cloneTalk(DEFAULT_TALK)
   private clip: ClipInfo | null = null
@@ -451,8 +451,8 @@ export class FakeEngineApi implements EngineApi {
   }
 
   simulateStatus(status: EngineStatus): void {
-    this.status = { ...status }
-    this.emit('status', status)
+    this.status = { ...status, number: this.status.number + 1 }
+    this.emit('status', this.status)
   }
 
   /**

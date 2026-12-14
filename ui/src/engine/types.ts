@@ -85,6 +85,9 @@ export type EngineStatus =
   | { kind: 'stopped'; reason: string }
   | { kind: 'needsSetup'; reason: string }
 
+/** The number goes up with each change: of two statuses the one with the higher number is the newer. */
+export type ShownStatus = EngineStatus & { number: number }
+
 export interface ClipInfo {
   id: string
   seconds: number
@@ -142,7 +145,7 @@ export interface Snapshot {
   page: number
   version: string
   backend: string
-  status: EngineStatus
+  status: ShownStatus
   settings: Settings
   devices: DeviceInfo[]
   clip: ClipInfo | null

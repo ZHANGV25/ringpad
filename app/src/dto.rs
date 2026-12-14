@@ -167,6 +167,17 @@ pub enum EngineStatus {
     },
 }
 
+/// The audio status on its way to the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShownStatus {
+    /// Goes up with each change. A snapshot can get to the window after the event of a newer
+    /// status, and the window keeps the one with the higher number.
+    pub number: u64,
+    /// What is shown.
+    #[serde(flatten)]
+    pub status: EngineStatus,
+}
+
 /// Snapshot returned at UI startup.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,7 +189,7 @@ pub struct Snapshot {
     /// Backend name.
     pub backend: &'static str,
     /// Current audio status.
-    pub status: EngineStatus,
+    pub status: ShownStatus,
     /// Current settings.
     pub settings: Settings,
     /// Audio devices.
@@ -357,5 +368,19 @@ mod tests {
         });
         assert_eq!(dto.direction, "output");
         assert_eq!(dto.virtual_cable, Some("vbcable"));
+    }
+
+    #[test]
+    fn a_shown_status_has_its_number_next_to_what_it_says() {
+        let shown = ShownStatus {
+            number: 3,
+            status: EngineStatus::Running {
+                source_label: "Discord".to_string(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&shown).expect("json"),
+            serde_json::json!({ "number": 3, "kind": "running", "sourceLabel": "Discord" })
+        );
     }
 }

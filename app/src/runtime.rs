@@ -14,7 +14,7 @@ use ringpad_windows::{
 
 use crate::audio_backend::{AudioBackend, RunningAudio, WindowsAudio};
 use crate::changes::Newest;
-use crate::dto::{ClipInfo, EngineStatus};
+use crate::dto::{ClipInfo, EngineStatus, ShownStatus};
 use crate::pads_store::PadsStore;
 use crate::paths::AppPaths;
 use crate::settings::{Settings, SourceSetting};
@@ -40,7 +40,7 @@ pub struct AppState {
     /// Last captured clip DTO.
     pub last_clip: Mutex<Option<ClipInfo>>,
     /// The status people see. Only [`crate::shown_status`] changes it.
-    pub status: Mutex<EngineStatus>,
+    pub status: Mutex<ShownStatus>,
     /// Talk controller.
     pub talk: Mutex<crate::talk::TalkController>,
     /// The newest change of each value the web view sends in a row.
@@ -131,7 +131,10 @@ impl AppState {
             window_awake: AtomicBool::new(true),
             clip_counter: AtomicU64::new(0),
             last_clip: Mutex::new(None),
-            status: Mutex::new(EngineStatus::Starting),
+            status: Mutex::new(ShownStatus {
+                number: 0,
+                status: EngineStatus::Starting,
+            }),
             talk: Mutex::new(talk),
             newest: Newest::default(),
         }

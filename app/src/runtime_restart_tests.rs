@@ -397,7 +397,11 @@ fn audio_that_fails_again_right_after_a_restart_is_shown_as_stopped() {
     let audio = FakeAudio::new();
     let state = state_on(dir.path(), Settings::default(), &audio);
     let told = RefCell::new(Vec::new());
-    let tell = |status: &EngineStatus| told.borrow_mut().push(status.clone());
+    let numbers = RefCell::new(Vec::new());
+    let tell = |shown: &ShownStatus| {
+        told.borrow_mut().push(shown.status.clone());
+        numbers.borrow_mut().push(shown.number);
+    };
     start(&state);
     show_status(&state, tell);
     let stopped = end_by_itself(&audio);
@@ -413,10 +417,14 @@ fn audio_that_fails_again_right_after_a_restart_is_shown_as_stopped() {
     end_by_itself(&audio);
     tick_status(&state, tell);
     assert_eq!(told.borrow().last(), Some(&stopped));
-    assert_eq!(*state.status.lock().expect("status"), stopped);
+    // A window that opens now gets it with the number it was told with.
+    let shown = state.status.lock().expect("status").clone();
+    assert_eq!(shown.status, stopped);
+    assert_eq!(Some(&shown.number), numbers.borrow().last());
     // And once only.
     tick_status(&state, tell);
     assert_eq!(told.borrow().len(), 4, "{:?}", told.borrow());
+    assert_eq!(numbers.into_inner(), [1, 2, 3, 4], "each is newer");
 }
 
 /// Whoever restarted the audio shows its status a moment later. By then it can be over.
@@ -426,7 +434,7 @@ fn a_restart_shows_the_status_as_it_is_by_then() {
     let audio = FakeAudio::new();
     let state = state_on(dir.path(), Settings::default(), &audio);
     let last = RefCell::new(None);
-    let tell = |status: &EngineStatus| *last.borrow_mut() = Some(status.clone());
+    let tell = |shown: &ShownStatus| *last.borrow_mut() = Some(shown.status.clone());
     start(&state);
     let stopped = end_by_itself(&audio);
     tick_status(&state, tell);
@@ -457,5 +465,5 @@ fn the_status_can_be_read_while_the_audio_stops() {
     // In between there is no audio to ask about, and what was shown stays.
     state.runtime.stop_audio();
     show_status(&state, |status| panic!("{status:?}"));
-    assert_eq!(*state.status.lock().expect("status"), before);
+    assert_eq!(state.status.lock().expect("status").status, before);
 }

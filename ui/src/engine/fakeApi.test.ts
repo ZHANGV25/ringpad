@@ -215,7 +215,7 @@ describe('fake engine', () => {
     expect((await api.listAudioApps()).map((app) => app.name)).toEqual(['Game'])
 
     api.simulateStatus({ kind: 'stopped', reason: 'device not found: Microphone' })
-    expect((await api.getSnapshot()).status).toEqual({ kind: 'stopped', reason: 'device not found: Microphone' })
+    expect((await api.getSnapshot()).status).toEqual({ number: 2, kind: 'stopped', reason: 'device not found: Microphone' })
     api.dispose()
   })
 
