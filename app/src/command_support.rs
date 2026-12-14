@@ -9,6 +9,7 @@ use tauri::{AppHandle, Emitter};
 use crate::dto::{self, EngineStatus, PadInfo, Playback, TalkState};
 use crate::runtime::AppState;
 use crate::settings;
+use crate::shown_status::show_status;
 
 /// Small event payload for error messages.
 #[derive(Clone, Serialize)]
@@ -211,21 +212,16 @@ pub fn needs_audio_restart(previous: &settings::Settings, next: &settings::Setti
 
 /// Restarts audio when a device change affects it, then reports the new status.
 pub fn on_devices_changed(app: &AppHandle, state: &AppState) {
-    if let Some(status) = state.runtime.refresh_audio(&state.settings, &state.paths) {
-        set_status(app, state, status);
+    let restarted = state.runtime.refresh_audio(&state.settings, &state.paths);
+    if restarted.is_some() {
+        show_status(state, |status| emit_status(app, status));
         emit_playback(app, state);
     }
 }
 
-/// Stores and emits engine status.
-pub fn set_status(app: &AppHandle, state: &AppState, status: EngineStatus) {
-    if let Ok(mut current) = state.status.lock() {
-        if *current != status {
-            log::info!("audio status: {status:?}");
-        }
-        *current = status.clone();
-    }
-    emit(app, "status", status);
+/// Tells the window about the audio status. For [`crate::shown_status`] to call.
+pub fn emit_status(app: &AppHandle, status: &EngineStatus) {
+    emit(app, "status", status.clone());
 }
 
 /// Returns the capture-side virtual cable hint.

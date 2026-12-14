@@ -39,7 +39,7 @@ pub struct AppState {
     pub clip_counter: AtomicU64,
     /// Last captured clip DTO.
     pub last_clip: Mutex<Option<ClipInfo>>,
-    /// Last reported status.
+    /// The status people see. Only [`crate::shown_status`] changes it.
     pub status: Mutex<EngineStatus>,
     /// Talk controller.
     pub talk: Mutex<crate::talk::TalkController>,
@@ -160,9 +160,7 @@ impl AppRuntime {
 
     /// Stops audio, input, and watcher threads.
     pub fn stop_all(&self) {
-        if let Ok(mut audio) = self.audio.lock() {
-            drop(audio.take());
-        }
+        self.drop_audio();
         if let Ok(mut hotkeys) = self.hotkeys.lock() {
             if let Some(listener) = hotkeys.take() {
                 listener.stop();
@@ -381,9 +379,6 @@ impl AppRuntime {
         paths: &AppPaths,
     ) {
         self.replace_session(handle, paths);
-        if let Ok(mut audio) = self.audio.lock() {
-            *audio = Some(service);
-        }
         if let Ok(mut running) = self.running_key.lock() {
             *running = Some(plan.key.clone());
         }
@@ -392,6 +387,10 @@ impl AppRuntime {
         }
         if let Ok(mut waiting) = self.waiting_for.lock() {
             *waiting = waiting_for;
+        }
+        // Last: from here on the status is this one's, with the label and the app from above.
+        if let Ok(mut audio) = self.audio.lock() {
+            *audio = Some(service);
         }
     }
 
@@ -413,14 +412,19 @@ impl AppRuntime {
         status
     }
 
+    /// Stops the audio thread and waits for it, with the lock let go of first: whoever asks for the
+    /// status meanwhile finds no audio and does not wait too.
+    fn drop_audio(&self) {
+        let audio = self.audio.lock().ok().and_then(|mut audio| audio.take());
+        drop(audio);
+    }
+
     fn stop_audio(&self) {
         self.retry.store(false, Ordering::Release);
         if let Ok(mut failure) = self.failure.lock() {
             *failure = None;
         }
-        if let Ok(mut audio) = self.audio.lock() {
-            drop(audio.take());
-        }
+        self.drop_audio();
         if let Ok(mut running) = self.running_key.lock() {
             *running = None;
         }

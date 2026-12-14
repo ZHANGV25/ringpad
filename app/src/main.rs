@@ -16,6 +16,7 @@ mod pump;
 mod retention;
 mod runtime;
 mod settings;
+mod shown_status;
 mod talk;
 mod tray;
 mod virtual_mic;
@@ -103,14 +104,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     repair_startup_entry(&settings);
     let start_minimized = settings.start_minimized || launched_minimized();
     let state = AppState::new(paths, settings, pads);
-    let status = state
-        .runtime
-        .start_audio(&state.settings, &state.paths)
-        .unwrap_or(dto::EngineStatus::Starting);
-    log::info!("audio status: {status:?}");
-    if let Ok(mut current) = state.status.lock() {
-        *current = status;
-    }
+    let _ = state.runtime.start_audio(&state.settings, &state.paths);
+    // No window is open yet, and one that opens asks for it.
+    shown_status::show_status(&state, |_| ());
     app.manage(state);
 
     let state = handle.state::<AppState>();

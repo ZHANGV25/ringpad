@@ -1,5 +1,6 @@
 //! Stopping, starting and restarting the audio, on a stand-in for Windows (`audio_backend::fake`).
 
+use std::cell::RefCell;
 use std::sync::{mpsc, Arc};
 use std::thread;
 
@@ -9,6 +10,7 @@ use super::test_support::state_on;
 use super::*;
 use crate::audio_backend::fake::{FakeAudio, Started};
 use crate::settings::MicModeSetting;
+use crate::shown_status::{show_status, tick_status};
 
 const BLOCK: usize = 480;
 const MIC: f32 = 0.25;
@@ -376,4 +378,84 @@ fn the_mic_follows_the_talk_key_and_not_the_last_message_about_it() {
             key(true);
         }
     }
+}
+
+/// Ends the audio that runs now, as a device that fails or a panic does.
+fn end_by_itself(audio: &FakeAudio) -> EngineStatus {
+    let ended = audio.started().pop().expect("started");
+    let reason = "Audio stopped unexpectedly".to_string();
+    *ended.status.lock().expect("status") = ringpad_windows::ServiceStatus::Stopped {
+        reason: reason.clone(),
+    };
+    EngineStatus::Stopped { reason }
+}
+
+/// The audio fails, a restart brings it back, and it fails again before the timer has looked.
+#[test]
+fn audio_that_fails_again_right_after_a_restart_is_shown_as_stopped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let audio = FakeAudio::new();
+    let state = state_on(dir.path(), Settings::default(), &audio);
+    let told = RefCell::new(Vec::new());
+    let tell = |status: &EngineStatus| told.borrow_mut().push(status.clone());
+    start(&state);
+    show_status(&state, tell);
+    let stopped = end_by_itself(&audio);
+    tick_status(&state, tell);
+    assert_eq!(told.borrow().last(), Some(&stopped));
+
+    start(&state);
+    show_status(&state, tell);
+    assert!(matches!(
+        told.borrow().last(),
+        Some(EngineStatus::Running { .. })
+    ));
+    end_by_itself(&audio);
+    tick_status(&state, tell);
+    assert_eq!(told.borrow().last(), Some(&stopped));
+    assert_eq!(*state.status.lock().expect("status"), stopped);
+    // And once only.
+    tick_status(&state, tell);
+    assert_eq!(told.borrow().len(), 4, "{:?}", told.borrow());
+}
+
+/// Whoever restarted the audio shows its status a moment later. By then it can be over.
+#[test]
+fn a_restart_shows_the_status_as_it_is_by_then() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let audio = FakeAudio::new();
+    let state = state_on(dir.path(), Settings::default(), &audio);
+    let last = RefCell::new(None);
+    let tell = |status: &EngineStatus| *last.borrow_mut() = Some(status.clone());
+    start(&state);
+    let stopped = end_by_itself(&audio);
+    tick_status(&state, tell);
+    show_status(&state, tell);
+    assert_eq!(last.into_inner(), Some(stopped));
+}
+
+/// Stopping waits for the audio thread to end. Nobody who asks for the status waits along.
+#[test]
+fn the_status_can_be_read_while_the_audio_stops() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let audio = FakeAudio::new();
+    let state = state_on(dir.path(), Settings::default(), &audio);
+    let (runtime, free) = (Arc::downgrade(&state.runtime), Arc::new(Mutex::new(None)));
+    let seen = Arc::clone(&free);
+    audio.on_stop(move || {
+        // Gone when the test is over and all of it is dropped.
+        let Some(runtime) = runtime.upgrade() else {
+            return;
+        };
+        let free = runtime.audio.try_lock().is_ok();
+        *seen.lock().expect("seen") = Some(free);
+    });
+    let before = start(&state).expect("started");
+    show_status(&state, |_| ());
+    start(&state);
+    assert_eq!(*free.lock().expect("free"), Some(true));
+    // In between there is no audio to ask about, and what was shown stays.
+    state.runtime.stop_audio();
+    show_status(&state, |status| panic!("{status:?}"));
+    assert_eq!(*state.status.lock().expect("status"), before);
 }

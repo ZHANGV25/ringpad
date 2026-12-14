@@ -12,7 +12,7 @@ use tauri_plugin_opener::OpenerExt as _;
 
 use crate::changes::{self, change_settings, Changed, Order};
 use crate::command_support::{
-    self, emit, lock_error, needs_audio_restart, next_clip_id, pad_by_slot, set_status,
+    self, emit, emit_status, lock_error, needs_audio_restart, next_clip_id, pad_by_slot,
     slot_one_based, string_error, virtual_capture_hint,
 };
 use crate::dto::{self, AudioApp, ClipInfo, DeviceInfo, MicUser, PadInfo, Snapshot};
@@ -21,6 +21,7 @@ use crate::pads_store::PlayModeSetting;
 use crate::play;
 use crate::runtime::AppState;
 use crate::settings;
+use crate::shown_status::show_status;
 
 pub(crate) use crate::command_support::{
     emit_error, emit_pads, emit_playback, emit_talk, finish_saved_pad, now_seconds,
@@ -138,10 +139,9 @@ pub async fn update_settings(
     };
     let Changed { previous, settings } = change_settings(&state, patch, order, report)?;
     if needs_audio_restart(&previous, &settings) {
-        // None: another restart began since, and took these settings with it.
-        if let Some(status) = state.runtime.start_audio(&state.settings, &state.paths) {
-            set_status(&app, &state, status);
-        }
+        // Does nothing when another restart began since: that one took these settings with it.
+        let _ = state.runtime.start_audio(&state.settings, &state.paths);
+        show_status(&state, |status| emit_status(&app, status));
     }
     Ok(settings)
 }

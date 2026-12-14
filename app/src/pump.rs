@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::command_support::{emit_talk, playback_from_session, LivePayload};
-use crate::dto::{self, EngineStatus, Playback};
+use crate::command_support::{emit_status, emit_talk, playback_from_session, LivePayload};
+use crate::dto::{self, Playback};
 use crate::runtime::AppState;
+use crate::shown_status::tick_status;
 
 /// Starts the app event pump.
 pub fn start(app: AppHandle) {
@@ -18,7 +19,6 @@ pub fn start(app: AppHandle) {
 
 fn pump_loop(app: AppHandle) {
     let mut last_playback = None::<Playback>;
-    let mut last_status = None::<EngineStatus>;
     let mut live = Vec::<f32>::new();
     let mut next_live = Instant::now();
     let mut next_status = Instant::now();
@@ -82,31 +82,7 @@ fn pump_loop(app: AppHandle) {
         }
         if Instant::now() >= next_status {
             next_status = Instant::now() + Duration::from_secs(2);
-            let status = status_tick(state.inner());
-            if last_status.as_ref() != Some(&status) {
-                last_status = Some(status.clone());
-                if let Ok(mut current) = state.status.lock() {
-                    *current = status.clone();
-                }
-                let _ = app.emit("status", status);
-            }
+            tick_status(state.inner(), |status| emit_status(&app, status));
         }
     }
-}
-
-fn status_tick(state: &AppState) -> EngineStatus {
-    let (runtime, settings, paths) = (&state.runtime, &state.settings, &state.paths);
-    if let Some(status) = runtime
-        .retry_audio(settings, paths)
-        .or_else(|| runtime.rebind_closed_app(settings, paths))
-    {
-        return status;
-    }
-    // During a restart on another thread the status from before it is still the right one to show.
-    let current = state
-        .status
-        .lock()
-        .map(|status| status.clone())
-        .unwrap_or(EngineStatus::Starting);
-    state.runtime.audio_status().unwrap_or(current)
 }

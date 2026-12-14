@@ -77,6 +77,7 @@ pub(crate) mod fake {
     use std::sync::{Arc, Mutex, PoisonError};
 
     type OnStart = Arc<dyn Fn(&ServiceConfig, &mut Engine) + Send + Sync>;
+    type OnStop = Arc<dyn Fn() + Send + Sync>;
 
     /// One start that worked. It runs until the runtime lets go of it.
     pub(crate) struct Started {
@@ -91,6 +92,7 @@ pub(crate) mod fake {
         devices: Mutex<Vec<DeviceInfo>>,
         apps_open: AtomicBool,
         on_start: Mutex<Option<OnStart>>,
+        on_stop: Mutex<Option<OnStop>>,
         started: Mutex<Vec<Arc<Started>>>,
     }
 
@@ -124,6 +126,11 @@ pub(crate) mod fake {
             hook: impl Fn(&ServiceConfig, &mut Engine) + Send + Sync + 'static,
         ) {
             *self.0.on_start.lock().expect("hook") = Some(Arc::new(hook));
+        }
+
+        /// Runs while audio stops, where the real one waits for its thread to end.
+        pub(crate) fn on_stop(&self, hook: impl Fn() + Send + Sync + 'static) {
+            *self.0.on_stop.lock().expect("hook") = Some(Arc::new(hook));
         }
 
         /// Every start that worked, oldest first.
@@ -168,7 +175,8 @@ pub(crate) mod fake {
             });
             let mut all = self.0.started.lock().expect("started");
             all.push(Arc::clone(&started));
-            Ok((Box::new(Running(started)), handle))
+            let on_stop = self.0.on_stop.lock().expect("hook").clone();
+            Ok((Box::new(Running { started, on_stop }), handle))
         }
 
         fn app_running(&self, _exe: &str) -> bool {
@@ -180,23 +188,30 @@ pub(crate) mod fake {
         }
     }
 
-    struct Running(Arc<Started>);
+    struct Running {
+        started: Arc<Started>,
+        on_stop: Option<OnStop>,
+    }
 
     impl RunningAudio for Running {
         fn status(&self) -> ServiceStatus {
-            self.0.status.lock().expect("status").clone()
+            self.started.status.lock().expect("status").clone()
         }
 
         fn source_pid(&self) -> Option<u32> {
-            matches!(self.0.config.source, ringpad_windows::SourceSpec::App(_)).then_some(42)
+            let source = &self.started.config.source;
+            matches!(source, ringpad_windows::SourceSpec::App(_)).then_some(42)
         }
     }
 
     impl Drop for Running {
         fn drop(&mut self) {
             // A test that failed while it held the engine must still end as one failure.
-            let engine = self.0.engine.lock();
+            let engine = self.started.engine.lock();
             engine.unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(on_stop) = &self.on_stop {
+                on_stop();
+            }
         }
     }
 }
