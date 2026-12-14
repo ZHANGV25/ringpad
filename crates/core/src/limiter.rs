@@ -47,9 +47,16 @@ impl Limiter {
 
     /// Limits one sample.
     pub fn process(&mut self, sample: f32) -> f32 {
+        self.process_under(sample, self.ceiling)
+    }
+
+    /// Limits one sample to `ceiling`, which may move from sample to sample: the room that is
+    /// left under full scale once something else (a voice) has taken its share.
+    pub fn process_under(&mut self, sample: f32, ceiling: f32) -> f32 {
+        let ceiling = ceiling.clamp(0.0, self.ceiling);
         let level = sample.abs();
-        let needed = if level > self.ceiling {
-            self.ceiling / level
+        let needed = if level > ceiling {
+            ceiling / level
         } else {
             1.0
         };
@@ -66,7 +73,7 @@ impl Limiter {
                 self.gain = 1.0;
             }
         }
-        (sample * self.gain).clamp(-self.ceiling, self.ceiling)
+        (sample * self.gain).clamp(-ceiling, ceiling)
     }
 
     /// Limits a block in place.

@@ -9,7 +9,7 @@ use crate::clip_files::{load_wav, save_wav, timestamped_path, ClipFileError};
 use crate::controls::SaveArm;
 use crate::dsp::{normalize, trim_silence};
 use crate::engine::{EngineCommandError, EngineHandle};
-use crate::loudness::level;
+use crate::loudness::even_out;
 use crate::pads::{PadBank, PadError, PlayMode};
 
 /// Default grab duration in seconds.
@@ -152,8 +152,11 @@ pub fn grab(session: &mut Session) -> Result<ActionEvent, ActionError> {
     let wanted = (session.seconds * session.handle.rate() as f32).round() as usize;
     let raw = session.handle.history().last(wanted);
     let trimmed = trim_silence(&raw, session.handle.rate());
-    let clip = if session.even_loudness {
-        level(&trimmed, session.handle.rate())
+    let clip = if trimmed.is_empty() {
+        Vec::new()
+    } else if session.even_loudness {
+        // The same order as for an added file: see [ven_out].
+        even_out(&raw, session.handle.rate())
     } else {
         normalize(&trimmed)
     };

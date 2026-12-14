@@ -8,6 +8,8 @@ use crate::clip::Clip;
 
 /// Most sounds that can play on top of each other. A new one past this replaces the oldest.
 pub const MAX_VOICES: usize = 16;
+/// Samples a stopped voice takes to fade out (8 ms at 48 kHz), so a stop is not a click.
+pub const STOP_FADE_SAMPLES: u32 = 384;
 
 struct Voice {
     clip: Clip,
@@ -18,6 +20,21 @@ struct Voice {
     slot: usize,
     /// Order of starting, to find the oldest.
     order: u64,
+    /// Samples left of the fade-out once the voice was told to stop.
+    fade_left: Option<u32>,
+}
+
+impl Voice {
+    /// Starts the fade-out. Returns false for a voice that has not sounded yet: it can go at once.
+    fn stop(&mut self) -> bool {
+        if self.pos == 0 {
+            return false;
+        }
+        if self.fade_left.is_none() {
+            self.fade_left = Some(STOP_FADE_SAMPLES);
+        }
+        true
+    }
 }
 
 /// A fixed set of voices owned by the audio thread. Nothing here allocates or frees: clips that
@@ -68,6 +85,7 @@ impl VoiceBank {
             looped,
             slot,
             order: self.started,
+            fade_left: None,
         };
         if let Some(old) = self.voices[index].replace(voice) {
             retire(old.clip);
@@ -77,7 +95,10 @@ impl VoiceBank {
     /// Stops every voice of one pad.
     pub(crate) fn stop_slot(&mut self, slot: usize, mut retire: impl FnMut(Clip)) {
         for entry in &mut self.voices {
-            if entry.as_ref().is_some_and(|voice| voice.slot == slot) {
+            if entry
+                .as_mut()
+                .is_some_and(|voice| voice.slot == slot && !voice.stop())
+            {
                 if let Some(voice) = entry.take() {
                     retire(voice.clip);
                 }
@@ -88,8 +109,10 @@ impl VoiceBank {
     /// Stops every voice.
     pub(crate) fn stop_all(&mut self, mut retire: impl FnMut(Clip)) {
         for entry in &mut self.voices {
-            if let Some(voice) = entry.take() {
-                retire(voice.clip);
+            if entry.as_mut().is_some_and(|voice| !voice.stop()) {
+                if let Some(voice) = entry.take() {
+                    retire(voice.clip);
+                }
             }
         }
     }
@@ -102,6 +125,32 @@ impl VoiceBank {
                 continue;
             };
             played = true;
+            if let Some(mut left) = voice.fade_left {
+                // A stopped voice: a short straight ramp down to nothing, then it is done.
+                for mixed in out.iter_mut() {
+                    if voice.pos >= voice.clip.len() {
+                        if !voice.looped {
+                            left = 0;
+                        }
+                        voice.pos = 0;
+                    }
+                    if left == 0 {
+                        break;
+                    }
+                    let ramp = left as f32 / STOP_FADE_SAMPLES as f32;
+                    *mixed += voice.clip[voice.pos] * voice.gain * ramp;
+                    voice.pos += 1;
+                    left -= 1;
+                }
+                if left == 0 {
+                    if let Some(voice) = entry.take() {
+                        retire(voice.clip);
+                    }
+                } else {
+                    voice.fade_left = Some(left);
+                }
+                continue;
+            }
             let mut written = 0;
             while written < out.len() {
                 let left = voice.clip.len() - voice.pos;
@@ -134,7 +183,7 @@ impl VoiceBank {
         self.voices
             .iter()
             .flatten()
-            .filter(|voice| (1..=32).contains(&voice.slot))
+            .filter(|voice| voice.fade_left.is_none() && (1..=32).contains(&voice.slot))
             .fold(0, |mask, voice| mask | 1 << (voice.slot - 1))
     }
 }

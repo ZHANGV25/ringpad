@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ringpad_core::clip::clip_from_vec;
 use ringpad_core::clip_files::save_wav;
-use ringpad_core::dsp::{resample, to_mono, trim_silence};
-use ringpad_core::loudness::{level_gain, PEAK_CEILING};
+use ringpad_core::dsp::{resample, to_mono};
 use ringpad_core::pads::PadBank;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -90,21 +89,7 @@ pub fn import_pad_file(
 /// A file with nothing loud enough to count as sound keeps its length.
 #[must_use]
 pub fn even_out(samples: &[f32]) -> Vec<f32> {
-    // Levelled first, so "silence" is judged on the sound as it will play: a quiet file that is
-    // turned up keeps its soft ending instead of being cut where it was still easy to hear.
-    // The loudness is still measured on the part that is sound, not on the silence around it.
-    let sound = trim_silence(samples, IMPORT_RATE);
-    let gain = level_gain(if sound.is_empty() { samples } else { &sound }, IMPORT_RATE);
-    let levelled: Vec<f32> = samples
-        .iter()
-        .map(|sample| (sample * gain).clamp(-PEAK_CEILING, PEAK_CEILING))
-        .collect();
-    let trimmed = trim_silence(&levelled, IMPORT_RATE);
-    if trimmed.is_empty() {
-        levelled
-    } else {
-        trimmed
-    }
+    ringpad_core::loudness::even_out(samples, IMPORT_RATE)
 }
 
 /// Decodes a supported audio file to mono 48 kHz samples capped at 30 seconds.

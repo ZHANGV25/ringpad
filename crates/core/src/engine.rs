@@ -16,6 +16,10 @@ use crate::player::ClipPlayer;
 use crate::source_gain::{SourceGain, SETTLE_SECONDS};
 use crate::voices::VoiceBank;
 
+/// How long the pads keep making room after the voice goes quiet, so they do not swell back
+/// between words.
+const VOICE_ROOM_SECONDS: f32 = 0.3;
+
 /// Default rolling history length in seconds.
 pub const HISTORY_SECONDS: f32 = 30.0;
 /// Shortest allowed rolling history in seconds.
@@ -53,6 +57,11 @@ pub struct Engine {
     retired: Producer<Clip>,
     player: ClipPlayer,
     voices: VoiceBank,
+    /// Holds the pads' own sum under the room the voice leaves, so pads duck themselves.
+    pad_limiter: Limiter,
+    /// How loud the voice going out is now: jumps up at once, falls back slowly.
+    voice_level: f32,
+    voice_release: f32,
     send_limiter: Limiter,
     headphone_limiter: Limiter,
     preview: Option<ClipPlayer>,
@@ -101,6 +110,9 @@ impl Engine {
             retired: retired_tx,
             player: ClipPlayer::new(),
             voices: VoiceBank::new(),
+            pad_limiter: Limiter::new(rate),
+            voice_level: 0.0,
+            voice_release: (-1.0 / (VOICE_ROOM_SECONDS * rate as f32)).exp(),
             send_limiter: Limiter::new(rate),
             headphone_limiter: Limiter::new(headphone_rate),
             preview: config.monitoring.then(ClipPlayer::new),
@@ -271,7 +283,18 @@ impl Engine {
             let mic = self.mic_scratch[index];
             let gate = self.next_mic_gate_gain();
             let duck = self.next_duck_gain(clip_playing);
-            out[index] = self.send_limiter.process(clip * send + mic * gate * duck);
+            let voice = mic * gate * duck;
+            self.voice_level = voice.abs().max(self.voice_level * self.voice_release);
+            if self.voice_level < 1e-6 {
+                self.voice_level = 0.0;
+            }
+            // The pads get what is left under full scale once the voice has its share, so a
+            // stack of pads turns itself down and the voice keeps its level. The last limiter
+            // then only works when the voice alone is near full scale.
+            let pads = self
+                .pad_limiter
+                .process_under(clip * send, 1.0 - self.voice_level);
+            out[index] = self.send_limiter.process(pads + voice);
             index += 1;
         }
         self.now_seconds += out.len() as f64 / f64::from(self.rate);

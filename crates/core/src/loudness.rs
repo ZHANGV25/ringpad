@@ -7,6 +7,8 @@
 //!
 //! Everything here runs on the control thread, on whole clips.
 
+use crate::dsp::trim_silence;
+
 /// Loudness new clips and imported sounds are brought to.
 pub const TARGET_LUFS: f32 = -18.0;
 /// Highest sample a levelled clip may hold: -1 dBFS.
@@ -147,6 +149,28 @@ pub fn level(samples: &[f32], rate: u32) -> Vec<f32> {
         .iter()
         .map(|sample| (sample * gain).clamp(-PEAK_CEILING, PEAK_CEILING))
         .collect()
+}
+
+/// Returns the sound at an even loudness with the silence at both ends cut.
+///
+/// The loudness is measured on the part that is sound, not on the silence around it. The ends are
+/// cut after levelling, so "silence" is judged on the sound as it will play: a quiet sound that
+/// is turned up keeps its soft ending instead of being cut where it was still easy to hear. A
+/// sound with nothing loud enough to count keeps its length.
+#[must_use]
+pub fn even_out(samples: &[f32], rate: u32) -> Vec<f32> {
+    let sound = trim_silence(samples, rate);
+    let gain = level_gain(if sound.is_empty() { samples } else { &sound }, rate);
+    let levelled: Vec<f32> = samples
+        .iter()
+        .map(|sample| (sample * gain).clamp(-PEAK_CEILING, PEAK_CEILING))
+        .collect();
+    let trimmed = trim_silence(&levelled, rate);
+    if trimmed.is_empty() {
+        levelled
+    } else {
+        trimmed
+    }
 }
 
 #[cfg(test)]

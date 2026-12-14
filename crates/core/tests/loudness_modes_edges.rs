@@ -180,6 +180,8 @@ fn a_stop_pad_pressed_again_leaves_the_other_pads_playing() {
         play_pad(&mut session, 2).expect("stop"),
         ActionEvent::StoppedPad { slot: 2 }
     );
+    // The stopped sound fades out within the first block (8 ms).
+    play_virtual(&mut engine, 1);
     assert_all_approx(&play_virtual(&mut engine, 2), 0.25, 1e-6);
     assert!(session.handle.pad_voice_playing(3));
     assert!(!session.handle.pad_voice_playing(2));
@@ -203,6 +205,8 @@ fn after_stop_all_the_next_press_of_a_stop_pad_plays_it() {
         play_pad(&mut session, 3).expect("play"),
         ActionEvent::PlayingPad { slot: 3 }
     );
+    // The stopped sound fades out within the first block (8 ms).
+    play_virtual(&mut engine, 1);
     assert_all_approx(&play_virtual(&mut engine, 2), 0.15, 1e-6);
 }
 
@@ -223,6 +227,8 @@ fn after_a_pad_that_plays_alone_cuts_a_stop_pad_the_next_press_plays_it() {
         play_pad(&mut session, 2).expect("play"),
         ActionEvent::PlayingPad { slot: 2 }
     );
+    // The stopped sound fades out within the first block (8 ms).
+    play_virtual(&mut engine, 1);
     assert_all_approx(&play_virtual(&mut engine, 2), 0.3, 1e-6);
 }
 
@@ -234,6 +240,8 @@ fn a_pad_emptied_while_it_loops_goes_quiet_and_is_not_marked_playing() {
     play_virtual(&mut engine, 3);
     session.pads.clear(3).expect("clear");
     session.handle.stop_pad_voices(3).expect("stop");
+    // The stopped sound fades out within the first block (8 ms).
+    play_virtual(&mut engine, 1);
     assert_all_approx(&play_virtual(&mut engine, 2), 0.0, 1e-6);
     assert!(!session.handle.pad_voice_playing(3));
     assert!(!session.handle.sending());
@@ -259,4 +267,154 @@ fn a_hundred_fast_presses_of_an_overlap_pad_stay_under_full_scale() {
     }
     assert!(peak(&sent) <= 1.0);
     assert!(sent.iter().all(|s| s.is_finite()));
+}
+
+// ---- the voice keeps its level
+
+fn db(ratio: f32) -> f32 {
+    20.0 * ratio.log10()
+}
+
+#[test]
+fn a_steady_voice_keeps_its_level_under_one_four_and_eight_loud_pads() {
+    for voice in [0.1_f32, 0.3, 0.6] {
+        for pads in [1_usize, 4, 8] {
+            let (mut engine, mut session) = new_session(true);
+            let loud = sine(500.0, 0.89, 1.0);
+            // The voice is already there when the pads start.
+            let mut sent = Vec::new();
+            for block in 0..80 {
+                if block == 20 {
+                    for slot in 1..=pads {
+                        fill(&mut session, slot, &loud, PlayMode::Overlap);
+                        play_pad(&mut session, slot).expect("play");
+                    }
+                }
+                feed_mic(&mut engine, voice, 1);
+                sent.extend(play_virtual(&mut engine, 1));
+            }
+            assert!(peak(&sent) <= 1.0, "{pads} pads: peak {}", peak(&sent));
+            // The voice is a steady level and the pads a sine around it, so the middle of the
+            // output over whole waves of the sine is the voice.
+            let during = &sent[BLOCK * 30..BLOCK * 70];
+            let mean = during.iter().sum::<f32>() / during.len() as f32;
+            assert!(
+                db(mean / voice).abs() < 1.0,
+                "{pads} pads, voice {voice}: the voice came out at {mean}"
+            );
+            // The pads are still there, in the room the voice leaves.
+            let swing = during.iter().map(|s| (s - mean).abs()).fold(0.0, f32::max);
+            assert!(swing > (1.0 - voice) * 0.5, "{pads} pads: swing {swing}");
+        }
+    }
+}
+
+#[test]
+fn pads_with_no_voice_use_the_whole_of_full_scale() {
+    let (mut engine, mut session) = new_session(true);
+    let loud = sine(500.0, 0.89, 0.5);
+    for slot in 1..=4 {
+        fill(&mut session, slot, &loud, PlayMode::Overlap);
+        play_pad(&mut session, slot).expect("play");
+    }
+    let mut sent = Vec::new();
+    for _ in 0..20 {
+        feed_mic(&mut engine, 0.0, 1);
+        sent.extend(play_virtual(&mut engine, 1));
+    }
+    assert!(peak(&sent) > 0.95 && peak(&sent) <= 1.0);
+}
+
+#[test]
+fn a_voice_near_full_scale_still_never_passes_it() {
+    let (mut engine, mut session) = new_session(true);
+    let loud = sine(500.0, 0.89, 0.5);
+    for slot in 1..=8 {
+        fill(&mut session, slot, &loud, PlayMode::Overlap);
+        play_pad(&mut session, slot).expect("play");
+    }
+    let mut sent = Vec::new();
+    for _ in 0..30 {
+        feed_mic(&mut engine, 1.5, 1);
+        sent.extend(play_virtual(&mut engine, 1));
+    }
+    assert!(peak(&sent) <= 1.0);
+    assert!(sent.iter().all(|s| s.is_finite()));
+}
+
+// ---- a grab keeps a soft ending
+
+#[test]
+fn a_quiet_grab_that_fades_out_does_not_end_on_a_click() {
+    let (mut engine, mut session) = new_session(false);
+    session.even_loudness = true;
+    session.seconds = 3.0;
+    let fade: Vec<f32> = (0..96_000)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            0.06 * (-3.0 * t).exp() * (std::f32::consts::TAU * 440.0 * t).sin()
+        })
+        .collect();
+    for block in fade.chunks(BLOCK) {
+        engine.on_source(block);
+    }
+    assert!(matches!(
+        ringpad_core::actions::grab(&mut session).expect("grab"),
+        ActionEvent::Clipped { .. }
+    ));
+    let clip = session.handle.current_send_clip();
+    let tail_peak = peak(&clip[clip.len() - 480..]);
+    assert!(tail_peak < 0.03, "the clip ends at {tail_peak}");
+    assert!(peak(&clip) <= PEAK_CEILING);
+}
+
+// ---- a stop is not a click
+
+/// The largest jump between two samples next to each other.
+fn largest_step(samples: &[f32]) -> f32 {
+    samples
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn a_stop_or_loop_pad_fades_out_when_stopped_and_on_stop_all() {
+    for (mode, by_stop_all) in [
+        (PlayMode::Stop, false),
+        (PlayMode::Loop, false),
+        (PlayMode::Stop, true),
+        (PlayMode::Loop, true),
+    ] {
+        let (mut engine, mut session) = new_session(false);
+        // A steady level: any jump in the output is the stop itself.
+        fill(&mut session, 2, &vec![0.8; RATE as usize], mode);
+        play_pad(&mut session, 2).expect("play");
+        let mut sent = play_virtual(&mut engine, 3);
+        if by_stop_all {
+            stop_all(&mut session).expect("stop all");
+        } else {
+            play_pad(&mut session, 2).expect("stop");
+        }
+        assert!(!session.handle.pad_voice_playing(2));
+        sent.extend(play_virtual(&mut engine, 3));
+        // Without a fade the step is the whole 0.8; an 8 ms ramp moves 0.8 / 384 a sample.
+        let step = largest_step(&sent[BLOCK..]);
+        assert!(
+            step < 0.01,
+            "{mode:?}, stop all {by_stop_all}: a jump of {step}"
+        );
+        assert_all_approx(&sent[BLOCK * 4..], 0.0, 1e-6);
+        assert!(!session.handle.sending());
+        assert!(!session.handle.pad_voice_playing(2));
+    }
+}
+
+#[test]
+fn a_pad_stopped_before_it_was_heard_makes_no_sound_at_all() {
+    let (mut engine, mut session) = new_session(false);
+    fill(&mut session, 2, &vec![0.8; RATE as usize], PlayMode::Stop);
+    play_pad(&mut session, 2).expect("play");
+    play_pad(&mut session, 2).expect("stop");
+    assert_all_approx(&play_virtual(&mut engine, 2), 0.0, 1e-6);
 }

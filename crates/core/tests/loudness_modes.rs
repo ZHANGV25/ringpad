@@ -295,6 +295,8 @@ fn a_pad_that_plays_alone_cuts_the_overlapping_ones() {
     assert_all_approx(&play_virtual(&mut engine, 2), 0.3, 1e-6);
 
     play_pad(&mut session, 3).expect("play");
+    // The stopped sound fades out within the first block (8 ms).
+    play_virtual(&mut engine, 1);
     assert_all_approx(&play_virtual(&mut engine, 2), 0.4, 1e-6);
     assert!(!session.handle.pad_voice_playing(1));
     assert!(!session.handle.pad_voice_playing(2));
@@ -314,6 +316,8 @@ fn a_stop_pad_stops_on_the_second_press_and_starts_again_on_the_third() {
         play_pad(&mut session, 4).expect("stop"),
         ActionEvent::StoppedPad { slot: 4 }
     );
+    // The stopped sound fades out within the first block (8 ms).
+    play_virtual(&mut engine, 1);
     assert_all_approx(&play_virtual(&mut engine, 2), 0.0, 1e-6);
     assert!(!session.handle.sending());
     assert_eq!(
@@ -356,6 +360,8 @@ fn a_loop_pad_goes_round_until_it_is_pressed_again() {
         play_pad(&mut session, 1).expect("stop"),
         ActionEvent::StoppedPad { slot: 1 }
     );
+    // The stopped sound fades out within the first block (8 ms).
+    play_virtual(&mut engine, 1);
     assert_all_approx(&play_virtual(&mut engine, 2), 0.0, 1e-6);
 }
 
@@ -402,6 +408,8 @@ fn stop_stops_every_pad_and_loop() {
     play_pad(&mut session, 2).expect("play");
     play_virtual(&mut engine, 1);
     stop_all(&mut session).expect("stop");
+    // The stopped sound fades out within the first block (8 ms).
+    play_virtual(&mut engine, 1);
     assert_all_approx(&play_virtual(&mut engine, 2), 0.0, 1e-6);
     assert!(!session.handle.sending());
 }
