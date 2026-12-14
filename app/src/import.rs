@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use ringpad_core::clip::clip_from_vec;
 use ringpad_core::clip_files::save_wav;
 use ringpad_core::dsp::{resample, to_mono, trim_silence};
-use ringpad_core::loudness::level;
+use ringpad_core::loudness::{level_gain, PEAK_CEILING};
 use ringpad_core::pads::PadBank;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -90,11 +90,20 @@ pub fn import_pad_file(
 /// A file with nothing loud enough to count as sound keeps its length.
 #[must_use]
 pub fn even_out(samples: &[f32]) -> Vec<f32> {
-    let trimmed = trim_silence(samples, IMPORT_RATE);
+    // Levelled first, so "silence" is judged on the sound as it will play: a quiet file that is
+    // turned up keeps its soft ending instead of being cut where it was still easy to hear.
+    // The loudness is still measured on the part that is sound, not on the silence around it.
+    let sound = trim_silence(samples, IMPORT_RATE);
+    let gain = level_gain(if sound.is_empty() { samples } else { &sound }, IMPORT_RATE);
+    let levelled: Vec<f32> = samples
+        .iter()
+        .map(|sample| (sample * gain).clamp(-PEAK_CEILING, PEAK_CEILING))
+        .collect();
+    let trimmed = trim_silence(&levelled, IMPORT_RATE);
     if trimmed.is_empty() {
-        level(samples, IMPORT_RATE)
+        levelled
     } else {
-        level(&trimmed, IMPORT_RATE)
+        trimmed
     }
 }
 
@@ -388,6 +397,111 @@ mod tests {
         assert!((pitch - 440.0).abs() < 0.5, "{pitch} Hz");
         // A 440 Hz sine at 0.5 moves at most 0.5 * 2 * pi * 440 / 48000 = 0.029 per sample.
         assert!(largest_step(&samples) < 0.035, "{}", largest_step(&samples));
+    }
+
+    /// Writes a WAV with `hound` in a format the app itself never writes.
+    fn write_wav(path: &Path, channels: u16, rate: u32, bits: u16, mono: &[f32]) {
+        let spec = hound::WavSpec {
+            channels,
+            sample_rate: rate,
+            bits_per_sample: bits,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).expect("create wav");
+        let full = f32::from(1_i16 << (bits - 1)) - 1.0;
+        for sample in mono {
+            for _ in 0..channels {
+                if bits == 8 {
+                    writer
+                        .write_sample((sample * full) as i8)
+                        .expect("write sample");
+                } else {
+                    writer
+                        .write_sample((sample * full) as i16)
+                        .expect("write sample");
+                }
+            }
+        }
+        writer.finalize().expect("finalize wav");
+    }
+
+    fn import_even(path: &Path) -> Vec<f32> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut bank = PadBank::new();
+        let mut store = PadsStore::default();
+        import_pad_file(path, 1, dir.path(), &mut bank, &mut store, true).expect("import");
+        bank.get(1).expect("bounds").expect("filled").clip.to_vec()
+    }
+
+    #[test]
+    fn a_quiet_8_bit_96k_stereo_file_becomes_an_even_pad_of_the_same_length() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("old.wav");
+        let quiet: Vec<f32> = (0..96_000)
+            .map(|i| 0.1 * (std::f32::consts::TAU * 600.0 * i as f32 / 96_000.0).sin())
+            .collect();
+        write_wav(&path, 2, 96_000, 8, &quiet);
+        let pad = import_even(&path);
+        let seconds = pad.len() as f32 / IMPORT_RATE as f32;
+        assert!((0.95..1.05).contains(&seconds), "{seconds} s");
+        assert!((lufs(&pad) + 18.0).abs() < 0.3, "{} LUFS", lufs(&pad));
+        let pitch = pitch_hz(&pad);
+        assert!((pitch - 600.0).abs() < 1.0, "{pitch} Hz");
+    }
+
+    #[test]
+    fn a_silent_file_is_imported_as_silence_of_the_same_length() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("silent.wav");
+        write_wav(&path, 1, 48_000, 16, &[0.0; 24_000]);
+        let pad = import_even(&path);
+        assert_eq!(pad.len(), 24_000);
+        assert!(pad.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn a_file_a_few_samples_long_is_imported_whole() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("tick.wav");
+        write_wav(&path, 1, 48_000, 16, &[0.5, -0.5, 0.25, -0.25, 0.1]);
+        let pad = import_even(&path);
+        assert_eq!(pad.len(), 5);
+        let peak = pad.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 0.0 && peak <= ringpad_core::loudness::PEAK_CEILING);
+    }
+
+    #[test]
+    fn a_clipped_full_scale_file_is_turned_down_to_the_same_loudness() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("blown.wav");
+        let square: Vec<f32> = (0..48_000)
+            .map(|i| if (i / 60) % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        write_wav(&path, 1, 48_000, 16, &square);
+        let pad = import_even(&path);
+        assert!((lufs(&pad) + 18.0).abs() < 0.3, "{} LUFS", lufs(&pad));
+        let peak = pad.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak < 0.3, "peak {peak}");
+    }
+
+    #[test]
+    fn a_quiet_sound_that_fades_out_does_not_end_on_a_click() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("fade.wav");
+        // A soft note that dies away over two seconds, as a bell or a voice with room echo does.
+        let fade: Vec<f32> = (0..96_000)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                0.06 * (-3.0 * t).exp() * (std::f32::consts::TAU * 440.0 * t).sin()
+            })
+            .collect();
+        write_wav(&path, 1, 48_000, 16, &fade);
+        let pad = import_even(&path);
+        // Where the pad ends the sound must be nearly gone: the cut is a jump to zero that
+        // listeners hear as a click when it is this loud.
+        let tail = &pad[pad.len() - 480..];
+        let tail_peak = tail.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(tail_peak < 0.03, "the pad ends at {tail_peak}");
     }
 
     #[test]
