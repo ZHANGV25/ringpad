@@ -143,7 +143,7 @@ const ENDINGS: &[Ending] = &[
         stop_all(session).expect("stop all");
     }),
     ("stop sending", &EVERY_MODE, |session| {
-        session.handle.stop_send().expect("stop");
+        session.handle.stop_send();
     }),
     ("another pad that plays alone", &EVERY_MODE, |session| {
         play_pad(session, 2).expect("press");

@@ -67,8 +67,8 @@ fn presses_while_audio_is_stopped_never_fail_and_show_nothing_playing() {
         set_pad_mute_mic(&mut session, 1, true).expect("mute");
         assert!(nothing_plays(&session), "turn {turn}");
         stop_all(&mut session).expect("stop");
-        session.handle.stop_send().expect("stop sending");
-        session.handle.stop_preview().expect("stop preview");
+        session.handle.stop_send();
+        session.handle.stop_preview();
     }
     set_pad_mode(&mut session, 1, PlayMode::Loop).expect("mode");
     clear_pad(&mut session, 2).expect("clear");

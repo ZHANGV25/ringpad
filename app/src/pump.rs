@@ -41,6 +41,7 @@ fn pump_loop(app: AppHandle) {
             let Ok(mut session) = state.runtime.session.lock() else {
                 continue;
             };
+            session.handle.send_waiting_stops();
             session.handle.collect_garbage();
             let meters = dto::Meters::from(session.handle.meters());
             let playback = playback_from_session(&session);

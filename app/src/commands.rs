@@ -397,9 +397,8 @@ pub async fn set_pad_mode(
     let one = slot_one_based(slot)?;
     {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        let stopped = actions::set_pad_mode(&mut session, one, mode.into());
+        actions::set_pad_mode(&mut session, one, mode.into()).map_err(string_error)?;
         save_pad_metadata(&state, &session.pads)?;
-        stopped.map_err(string_error)?;
     }
     emit_pads(&app, &state)?;
     emit_playback(&app, &state);
@@ -471,9 +470,7 @@ pub async fn clear_pad(
     let one = slot_one_based(slot)?;
     {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        if let Err(error) = actions::clear_pad(&mut session, one) {
-            log::warn!("pad {one} was cleared but may still sound: {error}");
-        }
+        actions::clear_pad(&mut session, one).map_err(string_error)?;
         let _ = std::fs::remove_file(import::slot_path(&state.paths.slots_dir, one));
         let mut store = state.pads_store.lock().map_err(lock_error)?;
         store.reset_slot(one);

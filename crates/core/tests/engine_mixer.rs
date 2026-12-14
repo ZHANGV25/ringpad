@@ -196,7 +196,7 @@ fn stop_preview_silences_preview_player() {
         .play_preview_clip(clip(&[0.8; ENGINE_RATE as usize]))
         .expect("preview");
     assert_all_approx(&play_headphones(&mut engine, 1), 0.4, 1e-6);
-    handle.stop_preview().expect("stop preview");
+    handle.stop_preview();
     assert_fades_out(0.4, &play_headphones(&mut engine, 1));
     assert_all_approx(&play_headphones(&mut engine, 1), 0.0, 1e-6);
 }
@@ -226,7 +226,7 @@ fn stop_all_silences_send_and_preview_players() {
         .expect("preview");
     let sent = play_virtual(&mut engine, 1);
     let heard = play_headphones(&mut engine, 1);
-    handle.stop_all().expect("stop all");
+    handle.stop_all();
     assert_fades_out(sent[BLOCK - 1], &play_virtual(&mut engine, 1));
     assert_fades_out(heard[BLOCK - 1], &play_headphones(&mut engine, 1));
     assert_all_approx(&play_headphones(&mut engine, 1), 0.0, 1e-6);
@@ -333,7 +333,7 @@ fn threaded_handle_drives_audio_thread_without_locks() {
         .expect("audio thread");
     audio.join().expect("join");
     assert_approx(max_sent, 0.4, 1e-6);
-    handle.stop_all().expect("stop");
+    handle.stop_all();
     handle.collect_garbage();
 }
 

@@ -95,6 +95,22 @@ pub struct EngineHandle {
     pub(crate) commands: Producer<EngineCommand>,
     pub(crate) retired: Consumer<Clip>,
     pub(crate) current_send: Clip,
+    pub(crate) waiting_stops: WaitingStops,
+}
+
+/// Stops that found the command queue full. Each kind waits once, however often it was asked for.
+#[derive(Default)]
+pub(crate) struct WaitingStops {
+    /// One bit per pad: bit 0 is pad 1.
+    pads: u32,
+    send: bool,
+    preview: bool,
+}
+
+impl WaitingStops {
+    fn is_empty(&self) -> bool {
+        self.pads == 0 && !self.send && !self.preview
+    }
 }
 
 impl EngineHandle {
@@ -180,14 +196,17 @@ impl EngineHandle {
         Ok(())
     }
 
-    /// Queues a stop for one pad (one-based) wherever it sounds, its voices and the send player,
-    /// without blocking. Anything else on the send player keeps playing.
-    pub fn stop_pad(&mut self, slot: usize) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::StopPad(slot))?;
+    /// Stops one pad (one-based) wherever it sounds, its voices and the send player, without
+    /// blocking. Anything else on the send player keeps playing. Like every stop it always arrives:
+    /// with the queue full it waits, and goes before anything asked for after it.
+    pub fn stop_pad(&mut self, slot: usize) {
         if let Some(bit) = pad_bit(slot) {
             self.shared.voices_playing.fetch_and(!bit, Ordering::AcqRel);
+            self.stop(WaitingStops {
+                pads: bit,
+                ..WaitingStops::default()
+            });
         }
-        Ok(())
     }
 
     /// Queues a new volume for one pad (one-based) wherever it sounds now, without blocking. The
@@ -211,23 +230,65 @@ impl EngineHandle {
         self.push(EngineCommand::SetPadMuteMic { slot, mute_mic })
     }
 
-    /// Queues send-player stop without blocking.
-    pub fn stop_send(&mut self) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::StopSend)?;
+    /// Stops the send player and every pad, without blocking.
+    pub fn stop_send(&mut self) {
         self.voices_cut();
-        Ok(())
+        self.stop(WaitingStops {
+            send: true,
+            ..WaitingStops::default()
+        });
     }
 
-    /// Queues preview-player stop without blocking.
-    pub fn stop_preview(&mut self) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::StopPreview)
+    /// Stops the preview player, without blocking.
+    pub fn stop_preview(&mut self) {
+        self.stop(WaitingStops {
+            preview: true,
+            ..WaitingStops::default()
+        });
     }
 
-    /// Queues stop for every player without blocking.
-    pub fn stop_all(&mut self) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::StopAll)?;
+    /// Stops every player, without blocking.
+    pub fn stop_all(&mut self) {
         self.voices_cut();
-        Ok(())
+        self.stop(WaitingStops {
+            send: true,
+            preview: true,
+            ..WaitingStops::default()
+        });
+    }
+
+    /// Adds to the stops on their way and sends all that fit. With audio stopped nothing sounds.
+    fn stop(&mut self, stops: WaitingStops) {
+        if self.audio_stopped() {
+            return;
+        }
+        self.waiting_stops = WaitingStops {
+            pads: self.waiting_stops.pads | stops.pads,
+            send: self.waiting_stops.send || stops.send,
+            preview: self.waiting_stops.preview || stops.preview,
+        };
+        self.send_waiting_stops();
+    }
+
+    /// Passes on the stops that found the queue full. The app calls this all the time (it costs
+    /// nothing with none waiting), and every other command does it first.
+    pub fn send_waiting_stops(&mut self) {
+        let waiting = std::mem::take(&mut self.waiting_stops);
+        // Stopping the send player stops every pad with it.
+        if waiting.send {
+            self.waiting_stops.send = self.commands.push(EngineCommand::StopSend).is_err();
+        } else {
+            for slot in
+                (1..=32).filter(|slot| pad_bit(*slot).is_some_and(|bit| waiting.pads & bit != 0))
+            {
+                if self.commands.push(EngineCommand::StopPad(slot)).is_err() {
+                    self.waiting_stops.pads |= pad_bit(slot).unwrap_or(0);
+                }
+            }
+        }
+        if waiting.preview {
+            self.waiting_stops.preview = self.commands.push(EngineCommand::StopPreview).is_err();
+        }
     }
 
     /// Drops clips retired by the audio thread.
@@ -324,6 +385,10 @@ impl EngineHandle {
         if self.audio_stopped() {
             return Ok(());
         }
+        self.send_waiting_stops();
+        if !self.waiting_stops.is_empty() {
+            return Err(EngineCommandError::QueueFull);
+        }
         self.commands
             .push(command)
             .map_err(|_error| EngineCommandError::QueueFull)
@@ -410,7 +475,6 @@ pub(crate) enum EngineCommand {
     SetPadMuteMic { slot: usize, mute_mic: bool },
     StopSend,
     StopPreview,
-    StopAll,
 }
 
 pub(crate) struct VecRetire {

@@ -7,7 +7,9 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::clip::{empty_clip, Clip};
 use crate::dsp::StreamingResampler;
-use crate::engine_control::{add_fifo, default_fifo, peak, EngineCommand, SharedState, VecRetire};
+use crate::engine_control::{
+    add_fifo, default_fifo, peak, EngineCommand, SharedState, VecRetire, WaitingStops,
+};
 pub use crate::engine_control::{EngineCommandError, EngineConfig, EngineHandle, PeakMeters};
 use crate::fifo::SampleFifo;
 use crate::gate::EchoGate;
@@ -149,6 +151,7 @@ impl Engine {
             commands: command_tx,
             retired: retired_rx,
             current_send: empty_clip(),
+            waiting_stops: WaitingStops::default(),
         };
         (engine, handle)
     }
@@ -405,10 +408,6 @@ impl Engine {
             }
             EngineCommand::StopSend => self.stop_send(),
             EngineCommand::StopPreview => self.stop_preview(),
-            EngineCommand::StopAll => {
-                self.stop_send();
-                self.stop_preview();
-            }
         }
     }
 

@@ -183,7 +183,7 @@ pub fn grab(session: &mut Session) -> Result<ActionEvent, ActionError> {
 
 /// Stops both the send and preview players.
 pub fn stop_all(session: &mut Session) -> Result<ActionEvent, ActionError> {
-    session.handle.stop_all()?;
+    session.handle.stop_all();
     session.playing_pad = None;
     Ok(ActionEvent::Stopped)
 }
@@ -193,7 +193,7 @@ pub fn send_last(session: &mut Session) -> Result<ActionEvent, ActionError> {
     if session.handle.current_send_clip().is_empty() {
         return Ok(ActionEvent::NoClipYet);
     }
-    session.handle.stop_preview()?;
+    session.handle.stop_preview();
     session.handle.replay_send_clip()?;
     session.playing_pad = None;
     Ok(ActionEvent::SendingClip)
@@ -260,7 +260,7 @@ pub fn play_pad(session: &mut Session, slot: usize) -> Result<ActionEvent, Actio
     if mode != PlayMode::Restart {
         let toggles = matches!(mode, PlayMode::Stop | PlayMode::Loop);
         if toggles && session.handle.pad_voice_playing(slot) {
-            session.handle.stop_pad(slot)?;
+            session.handle.stop_pad(slot);
             return Ok(ActionEvent::StoppedPad { slot });
         }
         session
@@ -277,14 +277,14 @@ pub fn play_pad(session: &mut Session, slot: usize) -> Result<ActionEvent, Actio
 /// otherwise have no press left to stop it.
 pub fn set_pad_mode(session: &mut Session, slot: usize, mode: PlayMode) -> Result<(), ActionError> {
     session.pads.set_mode(slot, mode)?;
-    session.handle.stop_pad(slot)?;
+    session.handle.stop_pad(slot);
     Ok(())
 }
 
-/// Empties a pad, and stops it if it sounds. The pad is empty even when the engine cannot be told.
+/// Empties a pad, and stops it if it sounds.
 pub fn clear_pad(session: &mut Session, slot: usize) -> Result<(), ActionError> {
     session.pads.clear(slot)?;
-    session.handle.stop_pad(slot)?;
+    session.handle.stop_pad(slot);
     Ok(())
 }
 
