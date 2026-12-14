@@ -79,6 +79,9 @@ impl AppState {
         );
         let mic_open = talk.mic_open();
         session.handle.set_mic_open(mic_open);
+        session.handle.set_send_volume(settings.send_volume);
+        session.handle.set_monitor_volume(settings.monitor_volume);
+        session.handle.set_ducking(settings.ducking);
         Self {
             paths,
             settings: Mutex::new(settings),
@@ -244,7 +247,7 @@ impl AppRuntime {
         };
         match AudioService::start(plan.config.clone()) {
             Ok((service, handle)) => {
-                self.adopt(service, handle, &plan, None, settings, paths);
+                self.adopt(service, handle, &plan, None, paths);
                 self.clear_retry();
                 EngineStatus::Running {
                     source_label: plan.label,
@@ -260,7 +263,7 @@ impl AppRuntime {
                 match AudioService::start(idle) {
                     Ok((service, handle)) => {
                         let label = plan.label.clone();
-                        self.adopt(service, handle, &plan, Some(label.clone()), settings, paths);
+                        self.adopt(service, handle, &plan, Some(label.clone()), paths);
                         EngineStatus::Waiting {
                             source_label: label,
                         }
@@ -279,10 +282,9 @@ impl AppRuntime {
         handle: EngineHandle,
         plan: &AudioPlan,
         waiting_for: Option<String>,
-        settings: &Settings,
         paths: &AppPaths,
     ) {
-        self.replace_session(handle, settings, paths);
+        self.replace_session(handle, paths);
         if let Ok(mut audio) = self.audio.lock() {
             *audio = Some(service);
         }
@@ -322,27 +324,25 @@ impl AppRuntime {
         }
     }
 
-    fn replace_session(&self, handle: EngineHandle, settings: &Settings, paths: &AppPaths) {
+    /// Moves the session to a new engine. Everything the person can change while audio runs comes
+    /// from the session as it is now, not from the settings this start was planned with: those may
+    /// be from before a long wait for an app, and opening devices takes a while too.
+    fn replace_session(&self, handle: EngineHandle, paths: &AppPaths) {
         let Ok(mut session) = self.session.lock() else {
             return;
         };
-        // The pads move over as they are now: opening devices takes a while, and a volume or name
-        // set meanwhile must not be undone.
-        let pads = std::mem::take(&mut session.pads);
+        let before = std::mem::replace(&mut *session, Session::new(handle));
+        session.pads = before.pads;
+        session.seconds = before.seconds;
+        session.even_loudness = before.even_loudness;
+        session.handle.keep_levels_of(&before.handle);
         // Keep the current clip across a restart, so Send still works after a device change.
-        let clip = session.handle.current_send_clip();
-        *session = Session::new(handle);
+        let clip = before.handle.current_send_clip();
         if !clip.is_empty() {
             let _ = session.handle.load_send_clip(clip);
         }
-        session.pads = pads;
-        session.seconds = settings.grab_seconds;
-        session.even_loudness = settings.even_loudness;
         session.clips_dir = Some(paths.clips_dir.clone());
         session.slots_dir = Some(paths.slots_dir.clone());
-        session.handle.set_send_volume(settings.send_volume);
-        session.handle.set_monitor_volume(settings.monitor_volume);
-        session.handle.set_ducking(settings.ducking);
         session
             .handle
             .set_mic_open(self.mic_open.load(Ordering::Acquire));
@@ -504,6 +504,10 @@ mod tests {
 
     /// App state in a folder of its own: no audio, no device and no key is touched.
     fn state_in(dir: &std::path::Path) -> AppState {
+        state_with(dir, Settings::default())
+    }
+
+    fn state_with(dir: &std::path::Path, settings: Settings) -> AppState {
         let paths = AppPaths {
             data_dir: dir.to_path_buf(),
             clips_dir: dir.join("clips"),
@@ -511,7 +515,86 @@ mod tests {
             settings_json: dir.join("settings.json"),
             pads_json: dir.join("pads.json"),
         };
-        AppState::new(paths, Settings::default(), PadsStore::default())
+        AppState::new(paths, settings, PadsStore::default())
+    }
+
+    /// An engine as the audio service makes one, at levels of its own.
+    fn new_engine() -> (Engine, EngineHandle) {
+        Engine::new(EngineConfig::new(48_000, 48_000, Some(48_000), 48_000))
+    }
+
+    /// Plays a steady sound under a steady voice. Returns the last sample the team hears, and the
+    /// last one in the headphones.
+    fn heard(state: &AppState, engine: &mut Engine, sound: f32, voice: f32) -> (f32, f32) {
+        let clip = ringpad_core::clip::clip_from_vec(vec![sound; 48_000]);
+        let play = |session: &mut Session| session.handle.play_send_clip(clip);
+        play(&mut state.runtime.session.lock().expect("session")).expect("play");
+        let (mut team, mut phones) = ([0.0; 480], [0.0; 480]);
+        for _ in 0..40 {
+            engine.on_mic(&[voice; 480]);
+            engine.render_virtual_mic(&mut team);
+            engine.render_headphones(&mut phones);
+        }
+        (team[479], phones[479])
+    }
+
+    fn close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-3,
+            "{actual} is not {expected}"
+        );
+    }
+
+    #[test]
+    fn levels_changed_while_waiting_for_an_app_are_kept_when_it_opens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let when_the_wait_began = Settings {
+            send_volume: 0.9,
+            monitor_volume: 0.8,
+            ducking: true,
+            grab_seconds: 5.0,
+            even_loudness: true,
+            ..Settings::default()
+        };
+        let state = state_with(dir.path(), when_the_wait_began.clone());
+        let now = Settings {
+            send_volume: 0.2,
+            monitor_volume: 0.3,
+            ducking: false,
+            grab_seconds: 9.0,
+            even_loudness: false,
+            ..when_the_wait_began.clone()
+        };
+        crate::command_support::apply_live_settings(&state, &when_the_wait_began, &now);
+
+        // The app opens, and audio restarts.
+        let (mut engine, handle) = new_engine();
+        state.runtime.replace_session(handle, &state.paths);
+
+        let (team, phones) = heard(&state, &mut engine, 1.0, 0.0);
+        close(team, 0.2);
+        close(phones, 0.3);
+        close(heard(&state, &mut engine, 0.0, 0.5).0, 0.5);
+        let session = state.runtime.session.lock().expect("session");
+        assert_eq!((session.seconds, session.even_loudness), (9.0, false));
+    }
+
+    #[test]
+    fn the_first_engine_starts_at_the_saved_levels() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let saved = Settings {
+            send_volume: 0.25,
+            monitor_volume: 0.35,
+            ducking: false,
+            ..Settings::default()
+        };
+        let state = state_with(dir.path(), saved);
+        let (mut engine, handle) = new_engine();
+        state.runtime.replace_session(handle, &state.paths);
+        let (team, phones) = heard(&state, &mut engine, 1.0, 0.0);
+        close(team, 0.25);
+        close(phones, 0.35);
+        close(heard(&state, &mut engine, 0.0, 0.5).0, 0.5);
     }
 
     /// The UI's fake engine is held to the same result (`fakePadModes.test.ts`).
@@ -561,9 +644,7 @@ mod tests {
         // The restart has its new engine when the slider moves once more.
         let (_, handle) = Engine::new(EngineConfig::new(48_000, 48_000, None, 48_000));
         set_volume(0.2);
-        state
-            .runtime
-            .replace_session(handle, &Settings::default(), &state.paths);
+        state.runtime.replace_session(handle, &state.paths);
 
         // Any later save writes what the session holds.
         let session = state.runtime.session.lock().expect("session");

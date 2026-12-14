@@ -245,6 +245,15 @@ impl EngineHandle {
         self.shared.send_volume.store(volume.clamp(0.0, 1.0));
     }
 
+    /// Takes over the levels of the handle this one replaces, so a new engine plays at what the
+    /// person set last. The mic gate is not one of them: whoever decides it sets it again.
+    pub fn keep_levels_of(&self, before: &Self) {
+        self.set_send_volume(before.shared.send_volume.load());
+        self.set_monitor_volume(before.shared.monitor_volume.load());
+        self.set_duck_gain(before.shared.duck_gain.load());
+        self.set_ducking(before.shared.ducking.load(Ordering::Acquire));
+    }
+
     /// Sets mic duck gain from the control thread.
     pub fn set_duck_gain(&self, gain: f32) {
         self.shared.duck_gain.store(gain.clamp(0.0, 1.0));
