@@ -20,6 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ducking: false,
         history_seconds: 30.0,
         forward_source: false,
+        mic_open: Default::default(),
     };
     let (_service, mut handle) = AudioService::start(config)?;
 

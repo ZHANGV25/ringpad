@@ -8,10 +8,11 @@ use ringpad_core::actions::{load_slots, Session};
 use ringpad_core::engine::{Engine, EngineConfig, EngineHandle};
 use ringpad_windows::devices::{pick_headphones, pick_mic, pick_virtual_output};
 use ringpad_windows::{
-    AudioService, BackendError, DeviceDirection, DeviceInfo, DeviceWatcher, HotkeyListener,
-    ServiceConfig, SourceSpec,
+    BackendError, DeviceDirection, DeviceInfo, DeviceWatcher, HotkeyListener, ServiceConfig,
+    SourceSpec,
 };
 
+use crate::audio_backend::{AudioBackend, RunningAudio, WindowsAudio};
 use crate::dto::{ClipInfo, EngineStatus};
 use crate::pads_store::PadsStore;
 use crate::paths::AppPaths;
@@ -47,7 +48,8 @@ pub struct AppState {
 pub struct AppRuntime {
     /// Core session and engine handle.
     pub session: Arc<Mutex<Session>>,
-    audio: Mutex<Option<AudioService>>,
+    backend: Box<dyn AudioBackend>,
+    audio: Mutex<Option<Box<dyn RunningAudio>>>,
     hotkeys: Mutex<Option<HotkeyListener>>,
     watcher: Mutex<Option<DeviceWatcher>>,
     retry: Mutex<Option<Settings>>,
@@ -57,14 +59,31 @@ pub struct AppRuntime {
     label: Mutex<String>,
     /// The app the running service waits for, while it records nothing.
     waiting_for: Mutex<Option<String>>,
-    /// Current mic gate value to apply across audio restarts.
-    mic_open: AtomicBool,
+    /// The person's mic switch. Every engine shares it, so it holds across restarts.
+    mic_open: Arc<AtomicBool>,
 }
 
 impl AppState {
     /// Builds app state around persisted settings and metadata.
     pub fn new(paths: AppPaths, settings: Settings, pads_store: PadsStore) -> Self {
-        let (_, handle) = Engine::new(EngineConfig::new(48_000, 48_000, None, 48_000));
+        Self::with_backend(paths, settings, pads_store, Box::new(WindowsAudio))
+    }
+
+    fn with_backend(
+        paths: AppPaths,
+        settings: Settings,
+        pads_store: PadsStore,
+        backend: Box<dyn AudioBackend>,
+    ) -> Self {
+        let talk = crate::talk::TalkController::new(
+            settings.clone(),
+            Box::new(ringpad_windows::KeyPresser::new()),
+            paths.data_dir.clone(),
+        );
+        let mic_open = Arc::new(AtomicBool::new(talk.mic_open()));
+        let mut config = EngineConfig::new(48_000, 48_000, None, 48_000);
+        config.mic_open = Arc::clone(&mic_open);
+        let (_, handle) = Engine::new(config);
         let mut session = Session::new(handle);
         session.seconds = settings.grab_seconds;
         session.even_loudness = settings.even_loudness;
@@ -72,13 +91,6 @@ impl AppState {
         session.slots_dir = Some(paths.slots_dir.clone());
         let _ = load_slots(&mut session);
         pads_store.apply_to_bank(&mut session.pads);
-        let talk = crate::talk::TalkController::new(
-            settings.clone(),
-            Box::new(ringpad_windows::KeyPresser::new()),
-            paths.data_dir.clone(),
-        );
-        let mic_open = talk.mic_open();
-        session.handle.set_mic_open(mic_open);
         session.handle.set_send_volume(settings.send_volume);
         session.handle.set_monitor_volume(settings.monitor_volume);
         session.handle.set_ducking(settings.ducking);
@@ -88,6 +100,7 @@ impl AppState {
             pads_store: Mutex::new(pads_store),
             runtime: Arc::new(AppRuntime {
                 session: Arc::new(Mutex::new(session)),
+                backend,
                 audio: Mutex::new(None),
                 hotkeys: Mutex::new(None),
                 watcher: Mutex::new(None),
@@ -95,7 +108,7 @@ impl AppState {
                 running_key: Mutex::new(None),
                 label: Mutex::new(String::new()),
                 waiting_for: Mutex::new(None),
-                mic_open: AtomicBool::new(mic_open),
+                mic_open,
             }),
             key_capture: AtomicBool::new(false),
             quit: AtomicBool::new(false),
@@ -131,9 +144,7 @@ impl AppRuntime {
     /// Stops audio, input, and watcher threads.
     pub fn stop_all(&self) {
         if let Ok(mut audio) = self.audio.lock() {
-            if let Some(service) = audio.take() {
-                service.stop();
-            }
+            drop(audio.take());
         }
         if let Ok(mut hotkeys) = self.hotkeys.lock() {
             if let Some(listener) = hotkeys.take() {
@@ -147,17 +158,14 @@ impl AppRuntime {
         }
     }
 
-    /// Updates the mic gate on the current and next engine handles.
+    /// Sets the mic switch, for the engine that runs and for every one after it.
     pub fn set_mic_open(&self, open: bool) {
         self.mic_open.store(open, Ordering::Release);
-        if let Ok(session) = self.session.lock() {
-            session.handle.set_mic_open(open);
-        }
     }
 
     /// Starts or restarts the audio service from settings.
     pub fn start_audio(&self, settings: &Settings, paths: &AppPaths) -> EngineStatus {
-        match ringpad_windows::devices::list_devices() {
+        match self.backend.devices() {
             Ok(devices) => self.start_planned(settings, paths, &devices),
             Err(error) => {
                 self.stop_audio();
@@ -174,7 +182,9 @@ impl AppRuntime {
         paths: &AppPaths,
         devices: &[DeviceInfo],
     ) -> Option<EngineStatus> {
-        let key = plan_audio(settings, devices).ok().map(|plan| plan.key);
+        let key = plan_audio(settings, devices, &self.mic_open)
+            .ok()
+            .map(|plan| plan.key);
         let unchanged = key.is_some()
             && self.is_running()
             && self.running_key.lock().is_ok_and(|running| *running == key);
@@ -189,7 +199,7 @@ impl AppRuntime {
     pub fn retry_audio(&self, paths: &AppPaths) -> Option<EngineStatus> {
         let settings = self.retry.lock().ok().and_then(|retry| retry.clone())?;
         if let SourceSetting::App { exe, .. } = &settings.source {
-            if self.is_waiting() && !ringpad_windows::sessions::app_running(exe) {
+            if self.is_waiting() && !self.backend.app_running(exe) {
                 return None;
             }
         }
@@ -207,7 +217,7 @@ impl AppRuntime {
             return None;
         }
         let pid = self.audio.lock().ok()?.as_ref()?.source_pid()?;
-        if !ringpad_windows::sessions::app_process_closed(exe, pid) {
+        if !self.backend.app_process_closed(exe, pid) {
             return None;
         }
         log::info!("{exe} closed, so audio restarts to find it again");
@@ -241,11 +251,11 @@ impl AppRuntime {
         devices: &[DeviceInfo],
     ) -> EngineStatus {
         self.stop_audio();
-        let plan = match plan_audio(settings, devices) {
+        let plan = match plan_audio(settings, devices, &self.mic_open) {
             Ok(plan) => plan,
             Err(status) => return status,
         };
-        match AudioService::start(plan.config.clone()) {
+        match self.backend.start(plan.config.clone()) {
             Ok((service, handle)) => {
                 self.adopt(service, handle, &plan, None, paths);
                 self.clear_retry();
@@ -260,7 +270,7 @@ impl AppRuntime {
                     source: SourceSpec::Nothing,
                     ..plan.config.clone()
                 };
-                match AudioService::start(idle) {
+                match self.backend.start(idle) {
                     Ok((service, handle)) => {
                         let label = plan.label.clone();
                         self.adopt(service, handle, &plan, Some(label.clone()), paths);
@@ -278,7 +288,7 @@ impl AppRuntime {
     /// Takes over a freshly started service and its engine handle.
     fn adopt(
         &self,
-        service: AudioService,
+        service: Box<dyn RunningAudio>,
         handle: EngineHandle,
         plan: &AudioPlan,
         waiting_for: Option<String>,
@@ -312,9 +322,7 @@ impl AppRuntime {
 
     fn stop_audio(&self) {
         if let Ok(mut audio) = self.audio.lock() {
-            if let Some(service) = audio.take() {
-                service.stop();
-            }
+            drop(audio.take());
         }
         if let Ok(mut running) = self.running_key.lock() {
             *running = None;
@@ -345,9 +353,6 @@ impl AppRuntime {
         }
         session.clips_dir = Some(paths.clips_dir.clone());
         session.slots_dir = Some(paths.slots_dir.clone());
-        session
-            .handle
-            .set_mic_open(self.mic_open.load(Ordering::Acquire));
     }
 
     fn set_retry(&self, settings: Settings) {
@@ -379,7 +384,11 @@ struct AudioPlan {
     key: String,
 }
 
-fn plan_audio(settings: &Settings, devices: &[DeviceInfo]) -> Result<AudioPlan, EngineStatus> {
+fn plan_audio(
+    settings: &Settings,
+    devices: &[DeviceInfo],
+    mic_open: &Arc<AtomicBool>,
+) -> Result<AudioPlan, EngineStatus> {
     let virtual_output = pick_virtual_output(devices, settings.virtual_output.as_deref())
         .map_err(|_error| needs_setup("No virtual cable found"))?;
     let mic = if settings.mic_enabled {
@@ -409,6 +418,7 @@ fn plan_audio(settings: &Settings, devices: &[DeviceInfo]) -> Result<AudioPlan, 
         history_seconds: settings.history_seconds,
         forward_source: settings.relay_source
             && matches!(settings.source, SourceSetting::Device { .. }),
+        mic_open: Arc::clone(mic_open),
     };
     let key = format!(
         "{:?}|{}|{:?}|{:?}|{:?}|{}|{}",
@@ -468,6 +478,7 @@ fn needs_setup(reason: impl Into<String>) -> EngineStatus {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    use crate::audio_backend::fake::FakeAudio;
 
     /// App state in a folder of its own: no audio, no device and no key is touched.
     pub(crate) fn state_in(dir: &std::path::Path) -> AppState {
@@ -475,6 +486,15 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn state_with(dir: &std::path::Path, settings: Settings) -> AppState {
+        state_on(dir, settings, &FakeAudio::new())
+    }
+
+    /// The same, with its audio in the test's hands.
+    pub(crate) fn state_on(
+        dir: &std::path::Path,
+        settings: Settings,
+        audio: &FakeAudio,
+    ) -> AppState {
         let paths = AppPaths {
             data_dir: dir.to_path_buf(),
             clips_dir: dir.join("clips"),
@@ -482,7 +502,12 @@ pub(crate) mod test_support {
             settings_json: dir.join("settings.json"),
             pads_json: dir.join("pads.json"),
         };
-        AppState::new(paths, settings, PadsStore::default())
+        AppState::with_backend(
+            paths,
+            settings,
+            PadsStore::default(),
+            Box::new(audio.clone()),
+        )
     }
 
     /// An engine as the audio service makes one, at levels of its own.
@@ -492,20 +517,14 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+#[path = "runtime_restart_tests.rs"]
+mod restart_tests;
+
+#[cfg(test)]
 mod tests {
     use super::test_support::{new_engine, state_in, state_with};
     use super::*;
-    use ringpad_windows::VirtualCable;
-
-    fn device(id: &str, direction: DeviceDirection, is_default: bool) -> DeviceInfo {
-        DeviceInfo {
-            id: id.to_string(),
-            name: format!("{id} name"),
-            direction,
-            is_default,
-            virtual_cable: (id == "cable").then_some(VirtualCable::VbCable),
-        }
-    }
+    use crate::audio_backend::fake::device;
 
     fn devices(default_output: &str) -> Vec<DeviceInfo> {
         vec![
@@ -525,8 +544,12 @@ mod tests {
         ]
     }
 
+    fn planned(settings: &Settings, devices: &[DeviceInfo]) -> Result<AudioPlan, EngineStatus> {
+        plan_audio(settings, devices, &Arc::default())
+    }
+
     fn key(settings: &Settings, devices: &[DeviceInfo]) -> String {
-        plan_audio(settings, devices)
+        planned(settings, devices)
             .map(|plan| plan.key)
             .unwrap_or_default()
     }
@@ -699,7 +722,7 @@ mod tests {
             relay_source: true,
             ..Settings::default()
         };
-        let plan = plan_audio(&spdif, &devices("phones")).expect("plan");
+        let plan = planned(&spdif, &devices("phones")).expect("plan");
         assert!(plan.config.forward_source);
         assert_eq!(plan.label, "spdif name");
 
@@ -707,7 +730,7 @@ mod tests {
             relay_source: true,
             ..Settings::default()
         };
-        let plan = plan_audio(&default, &devices("phones")).expect("plan");
+        let plan = planned(&default, &devices("phones")).expect("plan");
         assert!(!plan.config.forward_source);
         assert_eq!(plan.label, "what you hear");
     }
@@ -719,7 +742,7 @@ mod tests {
             .filter(|device| device.virtual_cable.is_none())
             .collect();
         assert!(matches!(
-            plan_audio(&Settings::default(), &no_cable),
+            planned(&Settings::default(), &no_cable),
             Err(EngineStatus::NeedsSetup { .. })
         ));
         let gone = SourceSetting::Device {

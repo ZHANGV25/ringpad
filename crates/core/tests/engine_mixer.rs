@@ -131,9 +131,11 @@ fn closed_mic_gate_reaches_exact_silence_after_five_ms() {
     config.monitoring = false;
     config.ducking = false;
     let (mut engine, handle) = Engine::new(config);
+    feed_mic(&mut engine, 0.5, 5);
+    assert_all_approx(&play_virtual(&mut engine, 1), 0.5, 1e-6);
     handle.set_mic_open(false);
-    feed_mic(&mut engine, 0.5, 2);
     let out = play_virtual(&mut engine, 1);
+    assert!(out[0] > 0.49, "it fades: {}", out[0]);
     let fade = ENGINE_RATE as usize * 5 / 1000;
     assert_all_approx(&out[fade..], 0.0, 1e-6);
 }
@@ -144,9 +146,11 @@ fn mic_gate_closes_monotonically_within_five_ms() {
     config.monitoring = false;
     config.ducking = false;
     let (mut engine, handle) = Engine::new(config);
+    feed_mic(&mut engine, 1.0, 5);
+    play_virtual(&mut engine, 1);
     handle.set_mic_open(false);
-    feed_mic(&mut engine, 1.0, 2);
     let out = play_virtual(&mut engine, 1);
+    assert!(out[0] > 0.99, "it fades: {}", out[0]);
     for pair in out.windows(2).take(ENGINE_RATE as usize * 5 / 1000) {
         assert!(pair[1] <= pair[0] + 1e-6, "{pair:?}");
     }
@@ -164,6 +168,26 @@ fn mic_gate_reopens_the_real_mic() {
     let out = play_virtual(&mut engine, 1);
     let fade = ENGINE_RATE as usize * 5 / 1000;
     assert_all_approx(&out[fade..], 0.4, 1e-6);
+}
+
+/// The audio thread can render before anyone has the engine's handle, so the switch comes with it.
+#[test]
+fn a_new_engine_starts_with_the_mic_switch_it_is_given() {
+    let mut config = EngineConfig::new(ENGINE_RATE, ENGINE_RATE, Some(ENGINE_RATE), ENGINE_RATE);
+    config.monitoring = false;
+    let switch = std::sync::Arc::clone(&config.mic_open);
+    switch.store(false, std::sync::atomic::Ordering::Release);
+    let (mut engine, handle) = Engine::new(config.clone());
+    assert!(!handle.mic_open());
+    feed_mic(&mut engine, 0.5, 4);
+    assert_all_approx(&play_virtual(&mut engine, 2), 0.0, 0.0);
+
+    // The next engine shares it: whoever has the switch has both.
+    let (mut next, next_handle) = Engine::new(config);
+    handle.set_mic_open(true);
+    assert!(next_handle.mic_open());
+    feed_mic(&mut next, 0.5, 4);
+    assert_all_approx(&play_virtual(&mut next, 1), 0.5, 1e-6);
 }
 
 // test_no_headphone_stream_when_nothing_to_hear

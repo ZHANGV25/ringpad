@@ -55,6 +55,8 @@ pub struct ServiceConfig {
     /// Plays the recorded source in the headphones too. For voice chat sent to an output
     /// with nothing plugged in (such as S/PDIF), which the user would otherwise not hear.
     pub forward_source: bool,
+    /// The person's mic switch, see [`EngineConfig::mic_open`].
+    pub mic_open: Arc<AtomicBool>,
 }
 
 impl ServiceConfig {
@@ -81,6 +83,7 @@ impl ServiceConfig {
         config.monitor_volume = self.monitor_volume;
         config.ducking = self.ducking;
         config.history_seconds = self.history_seconds;
+        config.mic_open = Arc::clone(&self.mic_open);
         config
     }
 }

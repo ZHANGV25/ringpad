@@ -83,7 +83,9 @@ pub struct Engine {
     duck_state: f32,
     /// The mic's gain under pads that mute it: 0 while one sounds, else 1.
     pad_mute_state: f32,
-    mic_gate_state: f32,
+    /// The mic's gain under the person's switch. `None` before the first block, which starts where
+    /// the switch is and not with a fade to it.
+    mic_gate_state: Option<f32>,
     mix_scratch: Vec<f32>,
     clip_scratch: Vec<f32>,
     mic_scratch: Vec<f32>,
@@ -100,17 +102,7 @@ impl Engine {
         let source_rate = config.source_rate.max(1);
         let (command_tx, command_rx) = RingBuffer::new(COMMAND_CAPACITY);
         let (retired_tx, retired_rx) = RingBuffer::new(RETIRED_CAPACITY);
-        let shared = Arc::new(SharedState::new(
-            config
-                .history_seconds
-                .clamp(MIN_HISTORY_SECONDS, MAX_HISTORY_SECONDS),
-            rate,
-            config.monitor_volume,
-            config.send_volume,
-            config.duck_gain,
-            config.ducking,
-            config.monitoring,
-        ));
+        let shared = Arc::new(SharedState::new(&config, rate));
         let engine = Self {
             rate,
             headphone_rate,
@@ -138,7 +130,7 @@ impl Engine {
                 .then(|| EchoGate::new(ECHO_TAIL_SECONDS)),
             duck_state: 1.0,
             pad_mute_state: 1.0,
-            mic_gate_state: 1.0,
+            mic_gate_state: None,
             mix_scratch: vec![0.0; rate as usize + 4],
             clip_scratch: vec![0.0; rate as usize + 4],
             mic_scratch: vec![0.0; rate as usize + 4],
@@ -550,12 +542,13 @@ impl Engine {
             0.0
         };
         let step = (1.0 / (MIC_GATE_SECONDS * self.rate as f32)).min(1.0);
-        if self.mic_gate_state < target {
-            self.mic_gate_state = (self.mic_gate_state + step).min(target);
-        } else if self.mic_gate_state > target {
-            self.mic_gate_state = (self.mic_gate_state - step).max(target);
+        let state = self.mic_gate_state.get_or_insert(target);
+        if *state < target {
+            *state = (*state + step).min(target);
+        } else if *state > target {
+            *state = (*state - step).max(target);
         }
-        self.mic_gate_state
+        *state
     }
 }
 

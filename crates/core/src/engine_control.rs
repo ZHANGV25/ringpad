@@ -8,7 +8,8 @@ use thiserror::Error;
 
 use crate::clip::Clip;
 use crate::engine::{
-    DUCK_GAIN, FIFO_MAX_SECONDS, FIFO_PRIME_SECONDS, HISTORY_SECONDS, MONITOR_VOLUME, SEND_VOLUME,
+    DUCK_GAIN, FIFO_MAX_SECONDS, FIFO_PRIME_SECONDS, HISTORY_SECONDS, MAX_HISTORY_SECONDS,
+    MIN_HISTORY_SECONDS, MONITOR_VOLUME, SEND_VOLUME,
 };
 use crate::fifo::SampleFifo;
 use crate::history::History;
@@ -41,6 +42,9 @@ pub struct EngineConfig {
     pub ducking: bool,
     /// Rolling history length in seconds (clamped to 10..=120 by the engine).
     pub history_seconds: f32,
+    /// The person's mic switch, on when true. Shared and not copied: the engine starts with the
+    /// switch as it is at its first block, so a muted mic is never heard while audio restarts.
+    pub mic_open: Arc<AtomicBool>,
 }
 
 impl EngineConfig {
@@ -65,6 +69,7 @@ impl EngineConfig {
             duck_gain: DUCK_GAIN,
             ducking: true,
             history_seconds: HISTORY_SECONDS,
+            mic_open: Arc::new(AtomicBool::new(true)),
         }
     }
 }
@@ -307,7 +312,8 @@ impl EngineHandle {
     }
 
     /// Takes over the levels of the handle this one replaces, so a new engine plays at what the
-    /// person set last. The mic gate is not one of them: whoever decides it sets it again.
+    /// person set last. The mic switch is not one of them: engines share it, see
+    /// [`EngineConfig::mic_open`].
     pub fn keep_levels_of(&self, before: &Self) {
         self.set_send_volume(before.shared.send_volume.load());
         self.set_monitor_volume(before.shared.monitor_volume.load());
@@ -407,7 +413,7 @@ pub(crate) struct SharedState {
     pub(crate) send_volume: AtomicF32,
     pub(crate) duck_gain: AtomicF32,
     pub(crate) ducking: AtomicBool,
-    pub(crate) mic_open: AtomicBool,
+    pub(crate) mic_open: Arc<AtomicBool>,
     pub(crate) sending: AtomicBool,
     pub(crate) player_playing: AtomicBool,
     /// One bit per pad with a voice playing: bit 0 is pad 1.
@@ -420,22 +426,17 @@ pub(crate) struct SharedState {
 }
 
 impl SharedState {
-    pub(crate) fn new(
-        history_seconds: f32,
-        rate: u32,
-        monitor_volume: f32,
-        send_volume: f32,
-        duck_gain: f32,
-        ducking: bool,
-        preview_enabled: bool,
-    ) -> Self {
+    pub(crate) fn new(config: &EngineConfig, rate: u32) -> Self {
+        let history_seconds = config
+            .history_seconds
+            .clamp(MIN_HISTORY_SECONDS, MAX_HISTORY_SECONDS);
         Self {
             history: History::for_seconds(history_seconds, rate),
-            monitor_volume: AtomicF32::new(monitor_volume),
-            send_volume: AtomicF32::new(send_volume),
-            duck_gain: AtomicF32::new(duck_gain),
-            ducking: AtomicBool::new(ducking),
-            mic_open: AtomicBool::new(true),
+            monitor_volume: AtomicF32::new(config.monitor_volume),
+            send_volume: AtomicF32::new(config.send_volume),
+            duck_gain: AtomicF32::new(config.duck_gain),
+            ducking: AtomicBool::new(config.ducking),
+            mic_open: Arc::clone(&config.mic_open),
             sending: AtomicBool::new(false),
             player_playing: AtomicBool::new(false),
             voices_playing: AtomicU32::new(0),
@@ -443,7 +444,7 @@ impl SharedState {
             source_peak: AtomicF32::new(0.0),
             mic_peak: AtomicF32::new(0.0),
             outgoing_peak: AtomicF32::new(0.0),
-            preview_enabled,
+            preview_enabled: config.monitoring,
         }
     }
 }
