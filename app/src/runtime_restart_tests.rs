@@ -319,3 +319,26 @@ fn the_status_is_the_one_of_the_last_start_also_when_it_failed() {
     );
     assert_eq!(state.runtime.audio_status(), failed);
 }
+
+/// The audio thread can end by itself: a device fails, or the thread panics.
+#[test]
+fn a_refresh_starts_audio_that_ended_by_itself() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let audio = FakeAudio::new();
+    let state = state_on(dir.path(), Settings::default(), &audio);
+    start(&state);
+    let ended = Arc::clone(&audio.started()[0]);
+    let reason = "Audio stopped unexpectedly".to_string();
+    ended.engine.lock().expect("engine").take();
+    *ended.status.lock().expect("status") = ringpad_windows::ServiceStatus::Stopped {
+        reason: reason.clone(),
+    };
+    let status = state.runtime.audio_status();
+    assert_eq!(status, Some(EngineStatus::Stopped { reason }));
+    let status = state.runtime.refresh_audio(&state.settings, &state.paths);
+    assert!(
+        matches!(status, Some(EngineStatus::Running { .. })),
+        "{status:?}"
+    );
+    the_one_that_runs(&state, &audio);
+}
