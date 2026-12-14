@@ -1,6 +1,6 @@
 //! Engine control half and shared lock-free state.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rtrb::{Consumer, Producer};
@@ -101,6 +101,46 @@ pub struct EngineHandle {
     pub(crate) retired: Consumer<Clip>,
     pub(crate) current_send: Clip,
     pub(crate) waiting_stops: WaitingStops,
+    pub(crate) asked_voices: AskedVoices,
+}
+
+/// What was last asked of each pad's voices, for as long as the audio thread has not got to it. Its
+/// own report is older than that, so a second press judged by it would do the wrong thing.
+#[derive(Default)]
+pub(crate) struct AskedVoices {
+    /// Commands put in the queue so far. The audio thread counts the ones it has taken, and both
+    /// go round together.
+    sent: u32,
+    pads: [Option<AskedVoice>; 32],
+}
+
+#[derive(Clone, Copy)]
+struct AskedVoice {
+    playing: bool,
+    /// The command that does it, or `None` for a stop that still waits for room in the queue.
+    command: Option<u32>,
+}
+
+impl AskedVoices {
+    /// Notes that the last command sent, or a waiting stop, leaves the pads in `pads` playing or not.
+    fn ask(&mut self, pads: u32, playing: bool, waiting: bool) {
+        let command = (!waiting).then_some(self.sent);
+        for (bit, asked) in self.pads.iter_mut().enumerate() {
+            if pads & (1 << bit) != 0 {
+                *asked = Some(AskedVoice { playing, command });
+            }
+        }
+    }
+
+    /// Whether the pads in `pad` (one bit) were asked to play, unless the audio thread, which took
+    /// `taken` commands, has already done what was asked.
+    fn still_asked(&self, pad: u32, taken: u32) -> Option<bool> {
+        let asked = (*self.pads.get(pad.trailing_zeros() as usize)?)?;
+        let done = asked
+            .command
+            .is_some_and(|command| taken.wrapping_sub(command) < u32::MAX / 2);
+        (!done).then_some(asked.playing)
+    }
 }
 
 /// Stops that found the command queue full. Each kind waits once, however often it was asked for.
@@ -166,10 +206,10 @@ impl EngineHandle {
         Ok(())
     }
 
-    /// Marks every pad voice as stopped at once, not when the audio thread gets to the command
+    /// Counts every pad voice as stopped at once, not when the audio thread gets to the command
     /// that cuts them, so a press right after a stop starts the pad instead of "stopping" it.
-    fn voices_cut(&self) {
-        self.shared.voices_playing.store(0, Ordering::Release);
+    fn voices_cut(&mut self) {
+        self.asked_voices.ask(u32::MAX, false, false);
     }
 
     /// Queues replay of the mirrored send clip without blocking.
@@ -193,11 +233,10 @@ impl EngineHandle {
     ) -> Result<(), EngineCommandError> {
         let slot = pad.slot;
         self.push(EngineCommand::PlayVoice { pad, looped })?;
-        // Marked as playing at once, not when the audio thread gets to the command, so a quick
+        // Counts as playing at once, not when the audio thread gets to the command, so a quick
         // second press finds the pad playing and stops it.
-        if let Some(bit) = pad_bit(slot) {
-            self.shared.voices_playing.fetch_or(bit, Ordering::AcqRel);
-        }
+        self.asked_voices
+            .ask(pad_bit(slot).unwrap_or(0), true, false);
         Ok(())
     }
 
@@ -206,7 +245,6 @@ impl EngineHandle {
     /// with the queue full it waits, and goes before anything asked for after it.
     pub fn stop_pad(&mut self, slot: usize) {
         if let Some(bit) = pad_bit(slot) {
-            self.shared.voices_playing.fetch_and(!bit, Ordering::AcqRel);
             self.stop(WaitingStops {
                 pads: bit,
                 ..WaitingStops::default()
@@ -237,7 +275,6 @@ impl EngineHandle {
 
     /// Stops the send player and every pad, without blocking.
     pub fn stop_send(&mut self) {
-        self.voices_cut();
         self.stop(WaitingStops {
             send: true,
             ..WaitingStops::default()
@@ -254,7 +291,6 @@ impl EngineHandle {
 
     /// Stops every player, without blocking.
     pub fn stop_all(&mut self) {
-        self.voices_cut();
         self.stop(WaitingStops {
             send: true,
             preview: true,
@@ -272,6 +308,9 @@ impl EngineHandle {
             send: self.waiting_stops.send || stops.send,
             preview: self.waiting_stops.preview || stops.preview,
         };
+        // Stopping the send player stops every pad with it.
+        let pads = if stops.send { u32::MAX } else { stops.pads };
+        self.asked_voices.ask(pads, false, true);
         self.send_waiting_stops();
     }
 
@@ -279,21 +318,36 @@ impl EngineHandle {
     /// nothing with none waiting), and every other command does it first.
     pub fn send_waiting_stops(&mut self) {
         let waiting = std::mem::take(&mut self.waiting_stops);
-        // Stopping the send player stops every pad with it.
         if waiting.send {
-            self.waiting_stops.send = self.commands.push(EngineCommand::StopSend).is_err();
+            if self.send(EngineCommand::StopSend) {
+                self.voices_cut();
+            } else {
+                self.waiting_stops.send = true;
+            }
         } else {
-            for slot in
-                (1..=32).filter(|slot| pad_bit(*slot).is_some_and(|bit| waiting.pads & bit != 0))
-            {
-                if self.commands.push(EngineCommand::StopPad(slot)).is_err() {
-                    self.waiting_stops.pads |= pad_bit(slot).unwrap_or(0);
+            for slot in 1..=32 {
+                let Some(bit) = pad_bit(slot).filter(|bit| waiting.pads & bit != 0) else {
+                    continue;
+                };
+                if self.send(EngineCommand::StopPad(slot)) {
+                    self.asked_voices.ask(bit, false, false);
+                } else {
+                    self.waiting_stops.pads |= bit;
                 }
             }
         }
         if waiting.preview {
-            self.waiting_stops.preview = self.commands.push(EngineCommand::StopPreview).is_err();
+            self.waiting_stops.preview = !self.send(EngineCommand::StopPreview);
         }
+    }
+
+    /// Puts a command in the queue and counts it. False when the queue is full.
+    fn send(&mut self, command: EngineCommand) -> bool {
+        let sent = self.commands.push(command).is_ok();
+        if sent {
+            self.asked_voices.sent = self.asked_voices.sent.wrapping_add(1);
+        }
+        sent
     }
 
     /// Drops clips retired by the audio thread.
@@ -355,12 +409,17 @@ impl EngineHandle {
         !self.audio_stopped() && self.shared.player_playing.load(Ordering::Acquire)
     }
 
-    /// Returns true while the one-based pad plays on a voice of its own.
+    /// Returns true while the one-based pad plays on a voice of its own. What was asked for counts
+    /// until the audio thread has got to it, and from then on what it reports.
     #[must_use]
     pub fn pad_voice_playing(&self, slot: usize) -> bool {
-        !self.audio_stopped()
-            && pad_bit(slot)
-                .is_some_and(|bit| self.shared.voices_playing.load(Ordering::Acquire) & bit != 0)
+        let Some(bit) = pad_bit(slot).filter(|_| !self.audio_stopped()) else {
+            return false;
+        };
+        let (taken, playing) = self.shared.voices.load();
+        self.asked_voices
+            .still_asked(bit, taken)
+            .unwrap_or(playing & bit != 0)
     }
 
     /// Returns true when the audio thread reports preview playback.
@@ -396,13 +455,15 @@ impl EngineHandle {
         if !self.waiting_stops.is_empty() {
             return Err(EngineCommandError::QueueFull);
         }
-        self.commands
-            .push(command)
-            .map_err(|_error| EngineCommandError::QueueFull)
+        if self.send(command) {
+            Ok(())
+        } else {
+            Err(EngineCommandError::QueueFull)
+        }
     }
 }
 
-/// The bit for a one-based pad in `SharedState::voices_playing`.
+/// The bit for a one-based pad in [`VoiceReport`] and [`WaitingStops`].
 fn pad_bit(slot: usize) -> Option<u32> {
     (1..=32).contains(&slot).then(|| 1 << (slot - 1))
 }
@@ -416,8 +477,7 @@ pub(crate) struct SharedState {
     pub(crate) mic_open: Arc<AtomicBool>,
     pub(crate) sending: AtomicBool,
     pub(crate) player_playing: AtomicBool,
-    /// One bit per pad with a voice playing: bit 0 is pad 1.
-    pub(crate) voices_playing: AtomicU32,
+    pub(crate) voices: VoiceReport,
     pub(crate) previewing: AtomicBool,
     pub(crate) source_peak: AtomicF32,
     pub(crate) mic_peak: AtomicF32,
@@ -439,13 +499,29 @@ impl SharedState {
             mic_open: Arc::clone(&config.mic_open),
             sending: AtomicBool::new(false),
             player_playing: AtomicBool::new(false),
-            voices_playing: AtomicU32::new(0),
+            voices: VoiceReport(AtomicU64::new(0)),
             previewing: AtomicBool::new(false),
             source_peak: AtomicF32::new(0.0),
             mic_peak: AtomicF32::new(0.0),
             outgoing_peak: AtomicF32::new(0.0),
             preview_enabled: config.monitoring,
         }
+    }
+}
+
+/// The pads with a voice playing, one bit each (bit 0 is pad 1), and how many commands the audio
+/// thread had taken when it said so. In one number, so neither is ever read without the other.
+pub(crate) struct VoiceReport(AtomicU64);
+
+impl VoiceReport {
+    pub(crate) fn store(&self, taken: u32, playing: u32) {
+        let both = u64::from(taken) << 32 | u64::from(playing);
+        self.0.store(both, Ordering::Release);
+    }
+
+    fn load(&self) -> (u32, u32) {
+        let both = self.0.load(Ordering::Acquire);
+        ((both >> 32) as u32, both as u32)
     }
 }
 

@@ -4,9 +4,12 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+
 use common::{clip, BLOCK};
 use ringpad_core::actions::{
-    clear_pad, play_pad, set_pad_mode, set_pad_volume, stop_all, ActionError, Session,
+    clear_pad, play_pad, set_pad_mode, set_pad_volume, stop_all, ActionError, ActionEvent, Session,
 };
 use ringpad_core::engine::{Engine, EngineConfig};
 use ringpad_core::pads::PlayMode;
@@ -107,4 +110,75 @@ fn many_stops_with_the_queue_full_take_no_more_room() {
     play_pad(&mut session, 2).expect("there is room again");
     heard(&mut engine, 1);
     assert!(session.handle.send_player_playing());
+}
+
+/// The stop waits outside the queue, and the audio thread, which knows nothing of it yet, goes on
+/// reporting the pad as playing.
+#[test]
+fn a_pad_pressed_again_after_a_stop_that_waits_starts_again() {
+    let (mut engine, mut session) = behind();
+    let stopped = play_pad(&mut session, 1).expect("stop");
+    assert_eq!(stopped, ActionEvent::StoppedPad { slot: 1 });
+    heard(&mut engine, 1);
+    assert!(!session.handle.pad_voice_playing(1), "it was asked to stop");
+    let started = play_pad(&mut session, 1).expect("start");
+    assert_eq!(started, ActionEvent::PlayingPad { slot: 1 });
+    assert_eq!(
+        heard(&mut engine, 30),
+        PAD,
+        "it plays, and the mic is muted"
+    );
+    assert!(session.handle.pad_voice_playing(1));
+}
+
+/// A press can also land between two steps of the audio thread: it has taken the last command and
+/// not reported yet, or reports while the next command is on its way.
+#[test]
+fn every_second_press_stops_a_loop_however_the_audio_thread_is_timed() {
+    let (mut engine, mut session) = behind();
+    heard(&mut engine, 1);
+    stop_all(&mut session).expect("stop");
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut out = [0.0; 16];
+            while !done.load(Ordering::Acquire) {
+                engine.render_virtual_mic(&mut out);
+            }
+        });
+        for press in 0..20_000 {
+            let event = loop {
+                match play_pad(&mut session, 1) {
+                    Ok(event) => break event,
+                    // Full for a moment: the press did nothing, and the person presses again.
+                    Err(_) => thread::yield_now(),
+                }
+            };
+            session.handle.collect_garbage();
+            let expected = if press % 2 == 0 {
+                ActionEvent::PlayingPad { slot: 1 }
+            } else {
+                ActionEvent::StoppedPad { slot: 1 }
+            };
+            if event != expected {
+                done.store(true, Ordering::Release);
+            }
+            assert_eq!(event, expected, "press {press}");
+        }
+        done.store(true, Ordering::Release);
+    });
+}
+
+#[test]
+fn a_pad_that_ended_by_itself_is_no_longer_asked_for() {
+    let (mut engine, mut session) = behind();
+    heard(&mut engine, 1);
+    stop_all(&mut session).expect("stop");
+    session.pads.set_mode(2, PlayMode::Stop).expect("mode");
+    play_pad(&mut session, 2).expect("play");
+    assert!(session.handle.pad_voice_playing(2), "asked for");
+    heard(&mut engine, 1);
+    assert!(session.handle.pad_voice_playing(2), "playing");
+    heard(&mut engine, 5);
+    assert!(!session.handle.pad_voice_playing(2), "ended");
 }
