@@ -62,14 +62,28 @@ pub fn emit_error(app: &AppHandle, message: impl Into<String>) {
 #[must_use]
 pub fn playback_from_session(session: &ringpad_core::actions::Session) -> Playback {
     let sending = session.handle.sending();
+    // The send player holds the clip or a pad that plays alone; other pads play on voices.
+    let player = session.handle.send_player_playing();
+    let alone = session
+        .playing_pad
+        .filter(|_| player)
+        .and_then(|slot| slot.checked_sub(1));
+    let pads_playing: [bool; crate::pads_store::PAD_COUNT] = std::array::from_fn(|slot| {
+        // A voice counts once the audio thread reports sound, so nothing shows as playing while
+        // audio is stopped.
+        alone == Some(slot) || (sending && session.handle.pad_voice_playing(slot + 1))
+    });
     Playback {
         sending,
         previewing: session.handle.previewing(),
         save_armed: session.arm.is_armed(now_seconds()),
-        pad: session
-            .playing_pad
-            .filter(|_| sending)
-            .and_then(|slot| slot.checked_sub(1)),
+        // With the clip on the send player `pad` stays empty, so the UI shows the clip on air.
+        pad: alone.or_else(|| {
+            (!player)
+                .then(|| pads_playing.iter().position(|playing| *playing))
+                .flatten()
+        }),
+        pads_playing,
     }
 }
 
@@ -96,6 +110,7 @@ pub fn save_pad_metadata(
             metadata.name = pad.name;
             metadata.volume = pad.volume;
             metadata.hotkey = pad.hotkey;
+            metadata.play_mode = pad.mode.into();
         }
     }
     store.save(&state.paths.pads_json).map_err(string_error)
@@ -142,6 +157,7 @@ pub fn apply_live_settings(
         if previous.grab_seconds != next.grab_seconds {
             session.seconds = next.grab_seconds;
         }
+        session.even_loudness = next.even_loudness;
     }
 }
 

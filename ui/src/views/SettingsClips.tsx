@@ -1,5 +1,5 @@
 import type { Settings, SettingsPatch } from '../engine/types'
-import { Slider } from '../components/controls'
+import { Slider, Toggle } from '../components/controls'
 import { useEngine } from '../state/EngineProvider'
 import { SourcePicker } from './SettingsAudio'
 
@@ -46,6 +46,12 @@ export function ClipsTab({ settings }: ClipsTabProps) {
           </select>
           <span />
         </label>
+        <Toggle
+          checked={settings.evenLoudness}
+          label="Even out loudness"
+          hint="New clips and sounds you add all play equally loud. Sounds already on pads stay as they are."
+          onChange={(evenLoudness) => update({ evenLoudness })}
+        />
       </section>
       <section className="group">
         <span className="label">Saved clips</span>

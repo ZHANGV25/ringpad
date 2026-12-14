@@ -8,6 +8,7 @@ import type {
   MicUser,
   PadInfo,
   Playback,
+  PlayMode,
   Settings,
   SettingsPatch,
   Snapshot,
@@ -46,6 +47,7 @@ export interface EngineApi {
   renamePad(args: { slot: number; name: string }): Promise<PadInfo>
   setPadVolume(args: { slot: number; volume: number }): Promise<PadInfo>
   setPadHotkey(args: { slot: number; hotkey: string | null }): Promise<PadInfo>
+  setPadMode(args: { slot: number; mode: PlayMode }): Promise<PadInfo>
   clearPad(args: { slot: number }): Promise<void>
   beginKeyCapture(): Promise<void>
   cancelKeyCapture(): Promise<void>

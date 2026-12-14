@@ -6,13 +6,15 @@ use std::sync::Arc;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::clip::{empty_clip, Clip};
-use crate::dsp::{clip_sample, StreamingResampler};
+use crate::dsp::StreamingResampler;
 use crate::engine_control::{add_fifo, default_fifo, peak, EngineCommand, SharedState, VecRetire};
 pub use crate::engine_control::{EngineCommandError, EngineConfig, EngineHandle, PeakMeters};
 use crate::fifo::SampleFifo;
 use crate::gate::EchoGate;
+use crate::limiter::Limiter;
 use crate::player::ClipPlayer;
 use crate::source_gain::{SourceGain, SETTLE_SECONDS};
+use crate::voices::VoiceBank;
 
 /// Default rolling history length in seconds.
 pub const HISTORY_SECONDS: f32 = 30.0;
@@ -50,6 +52,9 @@ pub struct Engine {
     commands: Consumer<EngineCommand>,
     retired: Producer<Clip>,
     player: ClipPlayer,
+    voices: VoiceBank,
+    send_limiter: Limiter,
+    headphone_limiter: Limiter,
     preview: Option<ClipPlayer>,
     source_resampler: StreamingResampler,
     source_gain: SourceGain,
@@ -95,6 +100,9 @@ impl Engine {
             commands: command_rx,
             retired: retired_tx,
             player: ClipPlayer::new(),
+            voices: VoiceBank::new(),
+            send_limiter: Limiter::new(rate),
+            headphone_limiter: Limiter::new(headphone_rate),
             preview: config.monitoring.then(ClipPlayer::new),
             source_resampler: StreamingResampler::new(source_rate, rate),
             source_gain: SourceGain::default(),
@@ -225,8 +233,21 @@ impl Engine {
     fn render_virtual_mic_chunk(&mut self, out: &mut [f32]) {
         let was_playing = self.player.playing();
         self.player.pull_into(&mut self.clip_scratch[..out.len()]);
-        let clip_playing = was_playing || self.player.playing();
+        let player_playing = was_playing || self.player.playing();
+        let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
+        let voices_playing = self
+            .voices
+            .mix_into(&mut self.clip_scratch[..out.len()], |clip| {
+                retire_into(retired, overflow, clip);
+            });
+        let clip_playing = player_playing || voices_playing;
         self.shared.sending.store(clip_playing, Ordering::Release);
+        self.shared
+            .player_playing
+            .store(player_playing, Ordering::Release);
+        self.shared
+            .voices_playing
+            .store(self.voices.playing_mask(), Ordering::Release);
         if clip_playing {
             if let Some(gate) = self.gate.as_mut() {
                 gate.mark(self.now_seconds);
@@ -250,7 +271,7 @@ impl Engine {
             let mic = self.mic_scratch[index];
             let gate = self.next_mic_gate_gain();
             let duck = self.next_duck_gain(clip_playing);
-            out[index] = clip_sample(clip * send + mic * gate * duck);
+            out[index] = self.send_limiter.process(clip * send + mic * gate * duck);
             index += 1;
         }
         self.now_seconds += out.len() as f64 / f64::from(self.rate);
@@ -272,9 +293,7 @@ impl Engine {
         self.add_preview(engine_len);
         self.headphones_resampler
             .process_exact_into(&self.mix_scratch[..engine_len], out);
-        for sample in out {
-            *sample = clip_sample(*sample);
-        }
+        self.headphone_limiter.process_block(out);
     }
 
     fn add_preview(&mut self, engine_len: usize) {
@@ -316,10 +335,43 @@ impl Engine {
             EngineCommand::ReplaySend => {
                 let mut retired = VecRetire::new();
                 let replayed = self.player.replay_for_audio(|clip| retired.push(clip));
-                self.shared.sending.store(replayed, Ordering::Release);
                 self.retire_all(retired);
+                if replayed {
+                    self.stop_voices();
+                }
+                self.shared
+                    .player_playing
+                    .store(replayed, Ordering::Release);
+                self.shared.sending.store(
+                    replayed || self.voices.playing_mask() != 0,
+                    Ordering::Release,
+                );
             }
             EngineCommand::PlayPreview(clip) => self.play_preview(clip),
+            EngineCommand::PlayVoice {
+                clip,
+                gain,
+                slot,
+                looped,
+            } => {
+                let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
+                self.voices.start(clip, gain, slot, looped, |clip| {
+                    retire_into(retired, overflow, clip);
+                });
+                self.shared.sending.store(true, Ordering::Release);
+                self.shared
+                    .voices_playing
+                    .store(self.voices.playing_mask(), Ordering::Release);
+            }
+            EngineCommand::StopVoices(slot) => {
+                let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
+                self.voices.stop_slot(slot, |clip| {
+                    retire_into(retired, overflow, clip);
+                });
+                self.shared
+                    .voices_playing
+                    .store(self.voices.playing_mask(), Ordering::Release);
+            }
             EngineCommand::StopSend => self.stop_send(),
             EngineCommand::StopPreview => self.stop_preview(),
             EngineCommand::StopAll => {
@@ -341,7 +393,18 @@ impl Engine {
         self.player
             .play_once_for_audio(clip, |old_clip| retired.push(old_clip));
         self.shared.sending.store(true, Ordering::Release);
+        self.shared.player_playing.store(true, Ordering::Release);
         self.retire_all(retired);
+        // The send player is the "one sound at a time" lane: what starts there plays alone.
+        self.stop_voices();
+    }
+
+    fn stop_voices(&mut self) {
+        let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
+        self.voices.stop_all(|clip| {
+            retire_into(retired, overflow, clip);
+        });
+        self.shared.voices_playing.store(0, Ordering::Release);
     }
 
     fn play_preview(&mut self, clip: Clip) {
@@ -358,7 +421,9 @@ impl Engine {
 
     fn stop_send(&mut self) {
         self.player.stop();
+        self.stop_voices();
         self.shared.sending.store(false, Ordering::Release);
+        self.shared.player_playing.store(false, Ordering::Release);
     }
 
     fn stop_preview(&mut self) {
@@ -375,23 +440,7 @@ impl Engine {
     }
 
     fn retire_clip(&mut self, clip: Clip) {
-        if clip.is_empty() {
-            return;
-        }
-        match self.retired.push(clip) {
-            Ok(()) => {}
-            Err(PushError::Full(clip)) => self.store_retired_overflow(clip),
-        }
-    }
-
-    fn store_retired_overflow(&mut self, clip: Clip) {
-        for slot in &mut self.retire_overflow {
-            if slot.is_none() {
-                *slot = Some(clip);
-                return;
-            }
-        }
-        std::mem::forget(clip);
+        retire_into(&mut self.retired, &mut self.retire_overflow, clip);
     }
 
     fn flush_retired_overflow(&mut self) {
@@ -443,6 +492,27 @@ impl Engine {
             self.mic_gate_state = (self.mic_gate_state - step).max(target);
         }
         self.mic_gate_state
+    }
+}
+
+/// Hands a clip the audio thread is done with to the control thread, which frees it. When the
+/// queue is full the clip waits in `overflow`; with that full too it is leaked rather than freed
+/// here, because freeing may block.
+fn retire_into(retired: &mut Producer<Clip>, overflow: &mut [Option<Clip>], clip: Clip) {
+    if clip.is_empty() {
+        return;
+    }
+    match retired.push(clip) {
+        Ok(()) => {}
+        Err(PushError::Full(clip)) => {
+            for slot in overflow {
+                if slot.is_none() {
+                    *slot = Some(clip);
+                    return;
+                }
+            }
+            std::mem::forget(clip);
+        }
     }
 }
 

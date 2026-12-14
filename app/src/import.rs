@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use ringpad_core::clip::clip_from_vec;
 use ringpad_core::clip_files::save_wav;
-use ringpad_core::dsp::{resample, to_mono};
+use ringpad_core::dsp::{resample, to_mono, trim_silence};
+use ringpad_core::loudness::level;
 use ringpad_core::pads::PadBank;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -50,14 +51,24 @@ pub enum ImportError {
 }
 
 /// Imports a supported file into a one-based pad slot.
+///
+/// The file itself is only read. The pad keeps its own copy in `slots_dir`; with `even_loudness`
+/// that copy has the silence at its ends cut and is brought to the same loudness as every other
+/// new sound.
 pub fn import_pad_file(
     path: &Path,
     slot: usize,
     slots_dir: &Path,
     bank: &mut PadBank,
     metadata: &mut PadsStore,
+    even_loudness: bool,
 ) -> Result<(), ImportError> {
-    let samples = decode_file(path)?;
+    let decoded = decode_file(path)?;
+    let samples = if even_loudness {
+        even_out(&decoded)
+    } else {
+        decoded
+    };
     let stem = match path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -73,6 +84,18 @@ pub fn import_pad_file(
     metadata.set_filled_defaults(slot, stem);
     metadata.apply_to_bank(bank);
     Ok(())
+}
+
+/// Cuts the silence at both ends and brings the sound to -18 LUFS with peaks at or below -1 dBFS.
+/// A file with nothing loud enough to count as sound keeps its length.
+#[must_use]
+pub fn even_out(samples: &[f32]) -> Vec<f32> {
+    let trimmed = trim_silence(samples, IMPORT_RATE);
+    if trimmed.is_empty() {
+        level(samples, IMPORT_RATE)
+    } else {
+        level(&trimmed, IMPORT_RATE)
+    }
 }
 
 /// Decodes a supported audio file to mono 48 kHz samples capped at 30 seconds.
@@ -208,9 +231,106 @@ mod tests {
         save_wav(&[0.1; 480], IMPORT_RATE, &source).expect("save wav");
         let mut bank = PadBank::new();
         let mut store = PadsStore::default();
-        import_pad_file(&source, 1, dir.path(), &mut bank, &mut store).expect("import");
+        import_pad_file(&source, 1, dir.path(), &mut bank, &mut store, false).expect("import");
         assert!(bank.get(1).expect("bounds").is_some());
         assert!(dir.path().join("slot1.wav").exists());
+    }
+
+    fn tone(amplitude: f32, seconds: f32) -> Vec<f32> {
+        (0..(seconds * IMPORT_RATE as f32) as usize)
+            .map(|i| {
+                amplitude * (std::f32::consts::TAU * 600.0 * i as f32 / IMPORT_RATE as f32).sin()
+            })
+            .collect()
+    }
+
+    fn lufs(samples: &[f32]) -> f32 {
+        ringpad_core::loudness::integrated_lufs(samples, IMPORT_RATE).expect("not silence")
+    }
+
+    #[test]
+    fn files_at_different_levels_become_pads_that_are_equally_loud() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let slots = dir.path().join("slots");
+        let mut bank = PadBank::new();
+        let mut store = PadsStore::default();
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for (slot, amplitude) in [(1, 0.04_f32), (2, 0.3), (3, 0.98)] {
+            let source = dir.path().join(format!("sound{slot}.wav"));
+            // Half a second of silence on each side, as recordings tend to have.
+            let mut samples = vec![0.0; IMPORT_RATE as usize / 2];
+            samples.extend(tone(amplitude, 1.0));
+            samples.extend(vec![0.0; IMPORT_RATE as usize / 2]);
+            save_wav(&samples, IMPORT_RATE, &source).expect("save wav");
+            let original = std::fs::read(&source).expect("read");
+
+            import_pad_file(&source, slot, &slots, &mut bank, &mut store, true).expect("import");
+
+            // The user's own file is byte for byte what it was.
+            assert_eq!(std::fs::read(&source).expect("read"), original);
+            let pad = bank
+                .get(slot)
+                .expect("bounds")
+                .expect("filled")
+                .clip
+                .clone();
+            before.push(lufs(&samples));
+            after.push(lufs(&pad));
+            let peak = pad.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+            assert!(peak <= ringpad_core::loudness::PEAK_CEILING, "peak {peak}");
+            // The second of silence is gone, bar the short lead-in and tail that are kept.
+            let seconds = pad.len() as f32 / IMPORT_RATE as f32;
+            assert!((1.0..1.2).contains(&seconds), "{seconds} s");
+            // The saved copy is the levelled sound, so the pad sounds the same after a restart.
+            let saved = ringpad_core::clip_files::load_wav(slot_path(&slots, slot), IMPORT_RATE)
+                .expect("load");
+            assert!((lufs(&saved) - lufs(&pad)).abs() < 0.05);
+        }
+        assert!(before[2] - before[0] > 27.0, "before: {before:?}");
+        for loudness in &after {
+            assert!(
+                (loudness - ringpad_core::loudness::TARGET_LUFS).abs() < 0.2,
+                "after: {after:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_even_loudness_off_a_file_is_imported_as_it_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = dir.path().join("quiet.wav");
+        let mut samples = vec![0.0; 4_800];
+        samples.extend(tone(0.04, 0.5));
+        save_wav(&samples, IMPORT_RATE, &source).expect("save wav");
+        let mut bank = PadBank::new();
+        let mut store = PadsStore::default();
+        import_pad_file(&source, 1, dir.path(), &mut bank, &mut store, false).expect("import");
+        let pad = bank.get(1).expect("bounds").expect("filled").clip.clone();
+        assert_eq!(pad.len(), samples.len());
+        let peak = pad.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!((peak - 0.04).abs() < 1e-3, "peak {peak}");
+    }
+
+    #[test]
+    fn a_file_too_quiet_to_trim_keeps_its_length() {
+        let faint = tone(0.002, 0.5);
+        assert_eq!(even_out(&faint).len(), faint.len());
+    }
+
+    #[test]
+    fn a_new_sound_on_a_pad_keeps_the_pads_play_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = dir.path().join("tone.wav");
+        save_wav(&tone(0.2, 0.2), IMPORT_RATE, &source).expect("save wav");
+        let mut bank = PadBank::new();
+        let mut store = PadsStore::default();
+        store.get_mut(2).expect("slot").play_mode = crate::pads_store::PlayModeSetting::Loop;
+        import_pad_file(&source, 2, dir.path(), &mut bank, &mut store, true).expect("import");
+        assert_eq!(
+            bank.get(2).expect("bounds").expect("filled").mode,
+            ringpad_core::pads::PlayMode::Loop
+        );
     }
 
     /// Pitch over the middle half of `samples` (48 kHz): rising zero crossings, placed between

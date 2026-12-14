@@ -379,6 +379,11 @@ input[type='range']::-moz-range-thumb {
   gap: 6px;
 }
 
+/* A choice under a label is as wide as its options, not as wide as the field. */
+.field > .segmented {
+  align-self: flex-start;
+}
+
 .slider-row {
   display: grid;
   /* The value column grows for a long value ("2000 ms") instead of wrapping it. */

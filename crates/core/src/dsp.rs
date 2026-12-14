@@ -261,11 +261,6 @@ pub fn normalize(samples: &[f32]) -> Vec<f32> {
 }
 
 #[must_use]
-pub(crate) fn clip_sample(sample: f32) -> f32 {
-    sample.clamp(-1.0, 1.0)
-}
-
-#[must_use]
 fn lerp(a: f32, b: f32, frac: f32) -> f32 {
     a + (b - a) * frac
 }

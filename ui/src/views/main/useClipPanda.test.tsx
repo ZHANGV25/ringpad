@@ -15,7 +15,7 @@ const calm = {
 }
 
 function pad(overrides: Partial<PadInfo> = {}): PadInfo {
-  return { slot: 0, name: 'Pad', seconds: 2, volume: 1, hotkey: 'f1', peaks: [0.1, 0.5, 0.2], ...overrides }
+  return { slot: 0, name: 'Pad', seconds: 2, volume: 1, hotkey: 'f1', mode: 'restart', peaks: [0.1, 0.5, 0.2], ...overrides }
 }
 
 function clipPanda(): string | undefined {

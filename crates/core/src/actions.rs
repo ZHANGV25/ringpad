@@ -9,7 +9,8 @@ use crate::clip_files::{load_wav, save_wav, timestamped_path, ClipFileError};
 use crate::controls::SaveArm;
 use crate::dsp::{normalize, trim_silence};
 use crate::engine::{EngineCommandError, EngineHandle};
-use crate::pads::{PadBank, PadError};
+use crate::loudness::level;
+use crate::pads::{PadBank, PadError, PlayMode};
 
 /// Default grab duration in seconds.
 pub const DEFAULT_GRAB_SECONDS: f32 = 5.0;
@@ -76,6 +77,11 @@ pub enum ActionEvent {
         /// One-based slot number.
         slot: usize,
     },
+    /// A pad that was playing was stopped by pressing it again.
+    StoppedPad {
+        /// One-based slot number.
+        slot: usize,
+    },
     /// The requested pad was empty.
     EmptyPad {
         /// One-based slot number.
@@ -120,6 +126,8 @@ pub struct Session {
     pub slots_dir: Option<PathBuf>,
     /// The pad (1-based) the send player last started, or `None` when it last started the clip.
     pub playing_pad: Option<usize>,
+    /// Bring each new clip to an even loudness ([crate::loudness]) instead of to a peak level.
+    pub even_loudness: bool,
 }
 
 impl Session {
@@ -134,6 +142,7 @@ impl Session {
             clips_dir: None,
             slots_dir: None,
             playing_pad: None,
+            even_loudness: false,
         }
     }
 }
@@ -142,7 +151,12 @@ impl Session {
 pub fn grab(session: &mut Session) -> Result<ActionEvent, ActionError> {
     let wanted = (session.seconds * session.handle.rate() as f32).round() as usize;
     let raw = session.handle.history().last(wanted);
-    let clip = normalize(&trim_silence(&raw, session.handle.rate()));
+    let trimmed = trim_silence(&raw, session.handle.rate());
+    let clip = if session.even_loudness {
+        level(&trimmed, session.handle.rate())
+    } else {
+        normalize(&trimmed)
+    };
     if clip.is_empty() {
         return Ok(ActionEvent::NothingHeard {
             seconds: session.seconds,
@@ -222,11 +236,24 @@ pub fn save_current_to_pad(session: &mut Session, slot: usize) -> Result<ActionE
     Ok(ActionEvent::SavedToPad { slot, path })
 }
 
-/// Plays a pad at its stored volume.
+/// Plays a pad at its stored volume, the way its [`PlayMode`] says. A pad that stops on a second
+/// press, or loops, is stopped when it is already playing.
 pub fn play_pad(session: &mut Session, slot: usize) -> Result<ActionEvent, ActionError> {
     let Some(pad) = session.pads.get(slot)?.cloned() else {
         return Ok(ActionEvent::EmptyPad { slot });
     };
+    if pad.mode != PlayMode::Restart {
+        let toggles = matches!(pad.mode, PlayMode::Stop | PlayMode::Loop);
+        if toggles && session.handle.pad_voice_playing(slot) {
+            session.handle.stop_pad_voices(slot)?;
+            return Ok(ActionEvent::StoppedPad { slot });
+        }
+        let looped = pad.mode == PlayMode::Loop;
+        session
+            .handle
+            .play_pad_voice(pad.clip, pad.volume, slot, looped)?;
+        return Ok(ActionEvent::PlayingPad { slot });
+    }
     if (pad.volume - 1.0).abs() <= f32::EPSILON {
         session.handle.play_send_clip(pad.clip)?;
     } else {

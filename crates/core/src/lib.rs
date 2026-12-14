@@ -15,10 +15,13 @@ pub mod fifo;
 pub mod gate;
 pub mod history;
 pub mod keys;
+pub mod limiter;
+pub mod loudness;
 pub mod pads;
 pub mod player;
 mod source_gain;
 pub mod talk;
+pub mod voices;
 
 /// Version of the engine, shown in the About page.
 pub fn version() -> &'static str {

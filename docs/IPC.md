@@ -20,7 +20,9 @@ The UI calls Tauri commands with camelCase argument objects and listens to the e
 
 `TalkState`: `micOpen` (whether the real mic reaches the cable right now; always true in `open` mode), `holding` (game talk keys Ringpad is holding down right now, as key strings), `blocked` (a sentence saying why Windows refused the key press, or `null`).
 
-`Settings`: theme, source, relaySource, virtualOutput, mic, micEnabled, headphones, sendVolume, monitorVolume, ducking, historySeconds, grabSeconds, hotkeys, startMinimized, startWithWindows, clipRetentionDays, firstRunDone, micMode, pressTalkKeys, gameTalkKeys, talkLeadMs, talkTailMs, talkOnlyApp.
+`Settings`: theme, source, relaySource, virtualOutput, mic, micEnabled, headphones, sendVolume, monitorVolume, ducking, historySeconds, grabSeconds, hotkeys, startMinimized, startWithWindows, clipRetentionDays, firstRunDone, micMode, pressTalkKeys, gameTalkKeys, talkLeadMs, talkTailMs, talkOnlyApp, evenLoudness.
+
+`evenLoudness` (default `true`): each new clip and each imported sound is brought to -18 LUFS (EBU R 128 integrated loudness) with its highest sample at or below -1 dBFS, and an imported sound has the silence at its ends cut. A quiet sound is turned up 18 dB at most. With it off a clip is scaled so its highest sample is at 0.9, as in 0.1, and a file is imported as it is. Sounds already on pads are never changed, and neither is the file a sound was imported from: a pad plays its own copy.
 
 Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKeys` `['v']` (1 to 3 key strings); `talkLeadMs` `100` (0 to 500); `talkTailMs` `250` (0 to 2000); `talkOnlyApp` `null` (an exe file name such as `VALORANT-Win64-Shipping.exe`; `null` means any app).
 
@@ -28,11 +30,13 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 
 `ClipInfo`: `id`, `seconds`, `peaks` with 120 values, `savedPath`.
 
-`PadInfo`: `slot` from `0` to `7`, `name`, `seconds`, `volume`, `hotkey`, `peaks` with 48 values.
+`PadInfo`: `slot` from `0` to `7`, `name`, `seconds`, `volume`, `hotkey`, `mode`, `peaks` with 48 values.
+
+`mode` is what a press does: `restart` (the default, and how every pad saved before modes existed loads), `overlap`, `stop` or `loop`. See Play modes below.
 
 `Meters`: `source`, `mic`, `outgoing`, each `0` to `1`.
 
-`Playback`: `sending`, `previewing`, `saveArmed`, `pad` (the 0-based pad being sent, or `null` when the clip is or nothing is).
+`Playback`: `sending`, `previewing`, `saveArmed`, `pad` (a 0-based pad being sent, or `null` when the clip is or nothing is), `padsPlaying` (eight booleans by slot: every pad sounding now, several when pads overlap). While the clip is going out `pad` is `null` even if pads play over it.
 
 `Snapshot`: version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk.
 
@@ -56,6 +60,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `rename_pad({ slot, name }) -> PadInfo`
 - `set_pad_volume({ slot, volume }) -> PadInfo`
 - `set_pad_hotkey({ slot, hotkey }) -> PadInfo`
+- `set_pad_mode({ slot, mode }) -> PadInfo`: `mode` is `restart`, `overlap`, `stop` or `loop`. Stops the pad if it is playing over other sounds, so a running loop is not left without a press to stop it.
 - `clear_pad({ slot })`
 - `begin_key_capture()`
 - `cancel_key_capture()`
@@ -82,6 +87,17 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 ## UI decisions
 
 Pad slots are zero-based everywhere in the UI contract. The first pad is `slot: 0`.
+
+Play modes. The engine has two lanes into the cable. The send player holds one sound: the clip, the test tone, or a `restart` pad. Whatever starts there plays alone: it replaces what the send player had and stops every pad in the other lane. The other lane has 16 voices that are added together: an `overlap`, `stop` or `loop` pad plays on a voice, over the send player and over each other.
+
+- `restart`: `play_pad` starts the pad from the beginning and cuts everything else.
+- `overlap`: each `play_pad` adds another copy. Past 16 voices the oldest sound makes room.
+- `stop`: `play_pad` starts the pad, and stops it if it is playing.
+- `loop`: as `stop`, and the sound repeats until then.
+
+`stop_all()` and the stop hotkey stop both lanes. Clearing a pad stops it.
+
+Limiter. Everything that goes to the cable (pads, the clip, the mic) passes one limiter, and so does what plays in the headphones. Below full scale it changes nothing. When several sounds add up past full scale it turns the whole mix down at once and lets it back up over about 80 ms, instead of flattening the waves. The `meters.outgoing` peak is read after it, so it is what listeners get.
 
 The UI cancel link for save-arm calls `stop_all()` because there is no separate cancel-save command.
 

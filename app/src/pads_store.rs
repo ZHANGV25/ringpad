@@ -4,7 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use ringpad_core::pads::PadBank;
+use ringpad_core::pads::{PadBank, PlayMode};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -23,6 +23,43 @@ pub const DEFAULT_PAD_HOTKEYS: [Option<&str>; PAD_COUNT] = [
     None,
 ];
 
+/// What a press does to a pad's sound, as saved and as the UI names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlayModeSetting {
+    /// Plays alone and starts over when pressed again. What every pad did before modes existed.
+    #[default]
+    Restart,
+    /// Plays over other sounds; pressing again adds another copy.
+    Overlap,
+    /// Plays over other sounds; pressing again stops it.
+    Stop,
+    /// Plays over other sounds and repeats until pressed again.
+    Loop,
+}
+
+impl From<PlayModeSetting> for PlayMode {
+    fn from(value: PlayModeSetting) -> Self {
+        match value {
+            PlayModeSetting::Restart => Self::Restart,
+            PlayModeSetting::Overlap => Self::Overlap,
+            PlayModeSetting::Stop => Self::Stop,
+            PlayModeSetting::Loop => Self::Loop,
+        }
+    }
+}
+
+impl From<PlayMode> for PlayModeSetting {
+    fn from(value: PlayMode) -> Self {
+        match value {
+            PlayMode::Restart => Self::Restart,
+            PlayMode::Overlap => Self::Overlap,
+            PlayMode::Stop => Self::Stop,
+            PlayMode::Loop => Self::Loop,
+        }
+    }
+}
+
 /// Persisted metadata for one one-based pad slot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +72,10 @@ pub struct PadMetadata {
     pub volume: f32,
     /// Optional hotkey name.
     pub hotkey: Option<String>,
+    /// What a press does. Files saved before play modes existed have no such field and load as
+    /// `restart`, which is how every pad played then.
+    #[serde(default)]
+    pub play_mode: PlayModeSetting,
 }
 
 /// Metadata for all pads.
@@ -110,6 +151,7 @@ impl PadsStore {
             let _ = bank.rename(metadata.slot, metadata.name.clone());
             let _ = bank.set_volume(metadata.slot, metadata.volume);
             let _ = bank.set_hotkey(metadata.slot, metadata.hotkey.clone());
+            let _ = bank.set_mode(metadata.slot, metadata.play_mode.into());
         }
     }
 
@@ -149,6 +191,7 @@ fn default_metadata(slot: usize) -> PadMetadata {
         name: format!("Pad {slot}"),
         volume: 1.0,
         hotkey: DEFAULT_PAD_HOTKEYS[slot - 1].map(str::to_string),
+        play_mode: PlayModeSetting::default(),
     }
 }
 
@@ -216,5 +259,74 @@ mod tests {
         assert_eq!(pad.name, "New");
         assert_eq!(pad.volume, 0.4);
         assert_eq!(pad.hotkey.as_deref(), Some("f8"));
+    }
+
+    /// A pads.json exactly as version 0.1.2 wrote it: no play modes.
+    const PADS_JSON_0_1_2: &str = r#"{
+  "pads": [
+    { "slot": 1, "name": "gg", "volume": 0.8, "hotkey": "f1" },
+    { "slot": 2, "name": "Airhorn", "volume": 1.0, "hotkey": "f2" },
+    { "slot": 3, "name": "Pad 3", "volume": 1.0, "hotkey": "f3" },
+    { "slot": 4, "name": "Pad 4", "volume": 1.0, "hotkey": "f4" },
+    { "slot": 5, "name": "Clutch", "volume": 0.35, "hotkey": "mouse4" },
+    { "slot": 6, "name": "Pad 6", "volume": 1.0, "hotkey": null },
+    { "slot": 7, "name": "Pad 7", "volume": 1.0, "hotkey": null },
+    { "slot": 8, "name": "Pad 8", "volume": 1.0, "hotkey": null }
+  ]
+}"#;
+
+    #[test]
+    fn a_board_saved_before_play_modes_loads_unchanged_and_plays_as_it_did() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pads.json");
+        std::fs::write(&path, PADS_JSON_0_1_2).expect("write");
+        let store = PadsStore::load(&path).expect("load");
+
+        let names: Vec<&str> = store.pads.iter().map(|pad| pad.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["gg", "Airhorn", "Pad 3", "Pad 4", "Clutch", "Pad 6", "Pad 7", "Pad 8"]
+        );
+        let clutch = store.get(5).expect("slot");
+        assert_eq!(clutch.volume, 0.35);
+        assert_eq!(clutch.hotkey.as_deref(), Some("mouse4"));
+        assert_eq!(store.get(1).expect("slot").volume, 0.8);
+        assert!(store
+            .pads
+            .iter()
+            .all(|pad| pad.play_mode == PlayModeSetting::Restart));
+
+        let mut bank = PadBank::new();
+        bank.store(5, clip_from_vec(vec![0.1; 8]), "x")
+            .expect("store");
+        store.apply_to_bank(&mut bank);
+        let pad = bank.get(5).expect("bounds").expect("filled");
+        assert_eq!(pad.mode, PlayMode::Restart);
+        assert_eq!(pad.name, "Clutch");
+    }
+
+    #[test]
+    fn play_modes_are_saved_by_their_ui_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pads.json");
+        let mut store = PadsStore::default();
+        store.get_mut(1).expect("slot").play_mode = PlayModeSetting::Overlap;
+        store.get_mut(2).expect("slot").play_mode = PlayModeSetting::Stop;
+        store.get_mut(3).expect("slot").play_mode = PlayModeSetting::Loop;
+        store.save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        for name in ["\"restart\"", "\"overlap\"", "\"stop\"", "\"loop\""] {
+            assert!(text.contains(name), "{name} missing from {text}");
+        }
+        assert_eq!(PadsStore::load(&path).expect("load"), store);
+
+        let mut bank = PadBank::new();
+        bank.store(3, clip_from_vec(vec![0.1; 8]), "x")
+            .expect("store");
+        store.apply_to_bank(&mut bank);
+        assert_eq!(
+            bank.get(3).expect("bounds").expect("filled").mode,
+            PlayMode::Loop
+        );
     }
 }

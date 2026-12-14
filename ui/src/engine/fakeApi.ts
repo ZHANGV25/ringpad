@@ -1,5 +1,5 @@
 import type { EngineApi, FileDropEvent, Unsubscribe } from './api'
-import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type Settings, type SettingsPatch, type Snapshot, type TalkState } from './types'
+import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type Snapshot, type TalkState } from './types'
 import type { EventName, EventPayloads, Listener } from './fakeEvents'
 import { nextTalkState, talkEqual, validateTalkSettings } from './fakeTalk'
 import { hotkeyAction, type HotkeyAction } from './fakeHotkeys'
@@ -43,6 +43,8 @@ export class FakeEngineApi implements EngineApi {
   private toggledMicOpen = false
   private clipHolding = false
   private sendingTimer: number | null = null
+  /** Pads playing over other sounds, by slot, with the timer that ends each (none for a loop). */
+  private readonly voices = new Map<number, number | null>()
   private talkTailTimer: number | null = null
   private talkTestTimer: number | null = null
   public openedUrl: string | null = null
@@ -86,7 +88,7 @@ export class FakeEngineApi implements EngineApi {
       devices: cloneDevices(this.devices),
       clip: this.clip ? cloneClip(this.clip) : null,
       pads: clonePads(this.pads),
-      playback: { ...this.playback },
+      playback: this.withVoices(this.playback),
       virtualCaptureHint: 'CABLE Output (VB-Audio Virtual Cable)',
       talk: cloneTalk(this.talk),
     }
@@ -163,6 +165,7 @@ export class FakeEngineApi implements EngineApi {
 
   async stopAll(): Promise<void> {
     this.playback = { sending: false, previewing: false, saveArmed: false }
+    this.stopVoices()
     this.clipHolding = false
     this.toggledMicOpen = false
     if (this.sendingTimer !== null) window.clearTimeout(this.sendingTimer)
@@ -189,12 +192,66 @@ export class FakeEngineApi implements EngineApi {
       throw new Error('Pad is empty')
     }
     this.lastPadPlayed = slot
-    this.startSending(this.pads[slot]?.seconds ?? 1, slot)
+    const pad = requirePad(this.pads, slot)
+    if (pad.mode === 'restart') {
+      this.stopVoices()
+      this.startSending(pad.seconds, slot)
+      return
+    }
+    const toggles = pad.mode === 'stop' || pad.mode === 'loop'
+    if (toggles && this.voices.has(slot)) {
+      this.stopVoice(slot)
+    } else {
+      this.stopVoice(slot)
+      const ends = pad.mode === 'loop' ? null : window.setTimeout(() => this.endVoice(slot), pad.seconds * 1000)
+      this.voices.set(slot, ends)
+    }
+    this.emit('playback', { ...this.playback })
+  }
+
+  async setPadMode({ slot, mode }: { slot: number; mode: PlayMode }): Promise<PadInfo> {
+    const pad = requirePad(this.pads, slot)
+    const next = { ...pad, mode }
+    this.pads = this.pads.map((current, index) => (index === slot ? next : current))
+    // A loop that is running would have no press left to stop it.
+    this.endVoice(slot)
+    this.emit('pads', clonePads(this.pads))
+    return clonePad(next)
+  }
+
+  private stopVoice(slot: number): void {
+    const timer = this.voices.get(slot)
+    if (timer != null) window.clearTimeout(timer)
+    this.voices.delete(slot)
+  }
+
+  private endVoice(slot: number): void {
+    if (!this.voices.has(slot)) return
+    this.stopVoice(slot)
+    this.emit('playback', { ...this.playback })
+  }
+
+  private stopVoices(): void {
+    for (const slot of [...this.voices.keys()]) this.stopVoice(slot)
+  }
+
+  /** The playback the UI sees: the send player's state plus the pads playing over it. */
+  private withVoices(playback: Playback): Playback {
+    const alone = playback.sending ? (playback.pad ?? null) : null
+    const padsPlaying = this.pads.map((_, slot) => this.voices.has(slot) || alone === slot)
+    const firstVoice = this.voices.size > 0 ? Math.min(...this.voices.keys()) : null
+    return {
+      ...playback,
+      sending: playback.sending || this.voices.size > 0,
+      pad: playback.sending ? alone : firstVoice,
+      padsPlaying,
+    }
   }
 
   async importPad({ slot, path }: { slot: number; path: string }): Promise<PadInfo> {
     const name = cleanName(path) || `Pad ${slot + 1}`
-    const pad = makePad(slot, name, 2.8, makePeaks(120, slot + 9, this.random), DEFAULT_PAD_HOTKEYS[slot] ?? null)
+    const made = makePad(slot, name, 2.8, makePeaks(120, slot + 9, this.random), DEFAULT_PAD_HOTKEYS[slot] ?? null)
+    const pad = { ...made, mode: this.pads[slot]?.mode ?? made.mode }
     this.pads = this.pads.map((current, index) => (index === slot ? pad : current))
     this.emit('pads', clonePads(this.pads))
     return clonePad(pad)
@@ -232,6 +289,7 @@ export class FakeEngineApi implements EngineApi {
   }
 
   async clearPad({ slot }: { slot: number }): Promise<void> {
+    this.endVoice(slot)
     this.pads = this.pads.map((current, index) => (index === slot ? null : current))
     this.emit('pads', clonePads(this.pads))
   }
@@ -421,7 +479,8 @@ export class FakeEngineApi implements EngineApi {
   }
 
   private emit<K extends EventName>(name: K, payload: EventPayloads[K]): void {
-    this.listeners.get(name)?.forEach((handler) => handler(payload as never))
+    const sent = name === 'playback' ? this.withVoices(payload as Playback) : payload
+    this.listeners.get(name)?.forEach((handler) => handler(sent as never))
   }
 
   private tickMeters(): void {
@@ -466,6 +525,8 @@ export class FakeEngineApi implements EngineApi {
   /** Plays for as long as the sound lasts, like the real engine. */
   private startSending(seconds: number, pad: number | null): void {
     this.playback = { sending: true, previewing: false, saveArmed: this.playback.saveArmed, pad }
+    // The send player is one sound at a time: what starts there plays alone.
+    this.stopVoices()
     this.clipHolding = true
     if (this.sendingTimer !== null) window.clearTimeout(this.sendingTimer)
     this.sendingTimer = window.setTimeout(() => {

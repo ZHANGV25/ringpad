@@ -52,6 +52,17 @@ test.describe('settings: Clips', () => {
     await expect.poll(async () => (await engineSettings(page)).relaySource).toBe(false)
   })
 
+  test('Even out loudness is on until it is turned off', async ({ page }) => {
+    const even = page.getByRole('switch', { name: /^Even out loudness/ })
+    await expect(even).toBeChecked()
+    await expect(page.getByText('New clips and sounds you add all play equally loud. Sounds already on pads stay as they are.')).toBeVisible()
+    await even.click()
+    await expect(even).not.toBeChecked()
+    await expect.poll(async () => (await engineSettings(page)).evenLoudness).toBe(false)
+    await backAndReturn(page)
+    await expect(even).not.toBeChecked()
+  })
+
   test('Refresh apps lists an app that started since', async ({ page }) => {
     const overwatch = recordFrom(page).locator('option', { hasText: 'Overwatch' })
     await expect(overwatch).toHaveCount(0)
