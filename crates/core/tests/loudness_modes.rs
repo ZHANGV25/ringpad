@@ -220,8 +220,9 @@ fn a_pad_plays_alone_unless_told_otherwise() {
 
     play_pad(&mut session, 1).expect("play");
     assert_all_approx(&play_virtual(&mut engine, 2), 0.2, 1e-6);
-    // The second pad replaces the first, as it always has.
+    // The second pad replaces the first, which fades out under it within the first block.
     play_pad(&mut session, 2).expect("play");
+    play_virtual(&mut engine, 1);
     assert_all_approx(&play_virtual(&mut engine, 2), 0.3, 1e-6);
     assert_eq!(session.playing_pad, Some(2));
 }

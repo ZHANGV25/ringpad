@@ -197,7 +197,22 @@ fn stop_preview_silences_preview_player() {
         .expect("preview");
     assert_all_approx(&play_headphones(&mut engine, 1), 0.4, 1e-6);
     handle.stop_preview().expect("stop preview");
+    assert_fades_out(0.4, &play_headphones(&mut engine, 1));
     assert_all_approx(&play_headphones(&mut engine, 1), 0.0, 1e-6);
+}
+
+/// The block after a stop goes from `level` to nothing in small steps (8 ms), never in one jump,
+/// which is heard as a click.
+fn assert_fades_out(level: f32, block: &[f32]) {
+    let mut last = level;
+    for &sample in block {
+        assert!(
+            (last - sample).abs() < 0.01,
+            "a jump from {last} to {sample}"
+        );
+        last = sample;
+    }
+    assert_approx(last, 0.0, 1e-6);
 }
 
 #[test]
@@ -209,11 +224,13 @@ fn stop_all_silences_send_and_preview_players() {
     handle
         .play_preview_clip(clip(&[0.8; ENGINE_RATE as usize]))
         .expect("preview");
-    play_virtual(&mut engine, 1);
-    play_headphones(&mut engine, 1);
+    let sent = play_virtual(&mut engine, 1);
+    let heard = play_headphones(&mut engine, 1);
     handle.stop_all().expect("stop all");
-    assert_all_approx(&play_virtual(&mut engine, 1), 0.0, 1e-6);
+    assert_fades_out(sent[BLOCK - 1], &play_virtual(&mut engine, 1));
+    assert_fades_out(heard[BLOCK - 1], &play_headphones(&mut engine, 1));
     assert_all_approx(&play_headphones(&mut engine, 1), 0.0, 1e-6);
+    assert_all_approx(&play_virtual(&mut engine, 1), 0.0, 1e-6);
 }
 
 #[test]
