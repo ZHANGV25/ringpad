@@ -18,12 +18,16 @@ Free and open source (MIT). Windows 10 and 11. Everything runs on your PC.
 
 1. Ringpad records the audio you already hear into memory: everything, one app (say, Discord),
    or one output device.
-2. **Clip** (F8) takes the last 5 seconds, trims the silence and evens out the level, then plays
+2. **Clip** (F8) takes the last 5 seconds, trims the silence and evens out the loudness, then plays
    it to you so you can check it.
 3. **Send** (F7, or the upper side button on your mouse) plays it to everyone, mixed with your
    real mic, through a virtual microphone.
 4. **Save** (F6, then a pad key) keeps a clip on a pad. You can also drop a WAV, MP3, OGG or FLAC
    file on a pad.
+
+Clips and sounds you add play at about the same loudness. A quiet clip is turned up and a loud one is turned
+down, so you don't have to fix each one by hand. Sounds already on your pads stay as they are. You
+can turn this off in **Settings > Clips**.
 
 Ringpad can also make your own mic push-to-talk or toggle-to-talk inside Ringpad. Clips and pads
 still always go through the cable.
@@ -67,6 +71,26 @@ record only voices, and fixes for common problems.
 Change any of them in **Settings > Keys**, including mouse side buttons. Keys work while the
 game has focus and while you hold movement keys. Ringpad reads them with Raw Input, the way games
 do, so it adds no input lag and never blocks a key.
+
+## Pads
+
+Right-click a pad to change its name, volume, key and play mode. The play mode is what happens when
+you press the pad:
+
+| Mode | Does |
+| --- | --- |
+| Restart | Plays alone and cuts other sounds. Press again to start over. |
+| Overlap | Plays over other sounds. Press again to add another. |
+| Stop | Plays over other sounds. Press again to stop it. |
+| Loop | Repeats over other sounds until you press again. |
+
+New pads use Restart. However many pads you play at once, the mix never goes past full volume.
+
+**Mute my mic while this pad plays** is a switch on each pad, off by default. Your team hears the
+pad without your voice over it. Your mic fades back in when the sound ends or you stop it. If you
+turned your mic off yourself, it stays off.
+
+You can move a pad's volume while it plays, and you hear the change right away.
 
 ## Privacy
 
