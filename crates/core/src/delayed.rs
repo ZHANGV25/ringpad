@@ -36,6 +36,7 @@ pub(crate) struct Waiting {
     asked: AskedPlay,
     /// What was loaded, or on the pad, when it was asked for.
     pub(crate) clip: Clip,
+    alone: bool,
 }
 
 impl Waiting {
@@ -52,14 +53,20 @@ pub struct AskedPlays {
 }
 
 impl AskedPlays {
-    pub(crate) fn ask(&mut self, sound: Sound, clip: Clip) -> AskedPlay {
+    /// `alone` is for a sound that cuts every other when it starts.
+    pub(crate) fn ask(&mut self, sound: Sound, clip: Clip, alone: bool) -> AskedPlay {
         self.count += 1;
         let asked = AskedPlay {
             sound,
             number: self.count,
         };
-        self.waiting.push(Waiting { asked, clip });
+        self.waiting.push(Waiting { asked, clip, alone });
         asked
+    }
+
+    /// Whether something waits that cuts every other sound when it starts.
+    pub(crate) fn one_plays_alone(&self) -> bool {
+        self.waiting.iter().any(|waiting| waiting.alone)
     }
 
     /// Cancels every play asked for so far. One asked for later stands.

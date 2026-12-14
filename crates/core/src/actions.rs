@@ -252,14 +252,16 @@ pub fn ask(session: &mut Session, sound: Sound) -> Option<AskedPlay> {
             if session.asked.cancel_pad(slot) {
                 return None;
             }
-            if session.handle.pad_voice_playing(slot) {
+            // One that plays alone cuts this pad before its turn comes, so then this is a start.
+            if !session.asked.one_plays_alone() && session.handle.pad_voice_playing(slot) {
                 session.handle.stop_pad(slot);
                 return None;
             }
         }
         _ => {}
     }
-    Some(session.asked.ask(sound, clip))
+    let alone = mode == PlayMode::Restart;
+    Some(session.asked.ask(sound, clip, alone))
 }
 
 /// Starts a play from [`ask`] with the sound it was asked for, and before it whatever was asked for

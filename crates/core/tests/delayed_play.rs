@@ -308,3 +308,46 @@ fn save_stores_the_clip_that_is_loaded_when_it_is_pressed() {
     let pad = session.pads.get(3).expect("a slot").expect("filled");
     assert_eq!(pad.clip, loaded);
 }
+
+/// The pad in front of it cuts the loop, so the press starts it again, as it would with no lead.
+#[test]
+fn a_loop_pressed_behind_a_waiting_sound_that_plays_alone_starts_again() {
+    const LOOP: f32 = PAD * 0.5;
+    for (sound, level) in [(Sound::Pad(3), 0.2), (Sound::Clip, CLIP)] {
+        for loop_wakes_first in [false, true] {
+            let what = format!("{sound:?}, loop wakes first: {loop_wakes_first}");
+            let (mut engine, mut session) = mixed_board();
+            // The old round fades out as the new one starts: both together stay below full scale.
+            session.pads.set_volume(1, 0.5).expect("volume");
+            play_pad(&mut session, 1).expect("loop");
+            assert_heard(&mut engine, LOOP, &what);
+            let alone = ask(&mut session, sound).expect("a start");
+            let again = ask(&mut session, Sound::Pad(1)).expect("a start, not a stop");
+            assert_heard(&mut engine, LOOP, &what);
+            let mut waiting = [alone, again];
+            if loop_wakes_first {
+                waiting.reverse();
+            }
+            for asked in waiting {
+                play_asked(&mut session, asked).expect("play");
+                heard(&mut engine, 3);
+            }
+            assert_heard(&mut engine, LOOP + level, &what);
+            // Nothing that plays alone waits any more, so this press stops it.
+            assert!(ask(&mut session, Sound::Pad(1)).is_none(), "{what}");
+            assert_heard(&mut engine, MIC + level, &what);
+        }
+    }
+}
+
+/// The sound in front of it is cancelled, so nothing cuts the loop: the press stops it after all.
+#[test]
+fn a_loop_pressed_behind_a_cancelled_sound_stops() {
+    let (mut engine, mut session) = mixed_board();
+    play_pad(&mut session, 1).expect("loop");
+    ask(&mut session, Sound::Pad(3)).expect("a start");
+    let again = ask(&mut session, Sound::Pad(1)).expect("waits with it");
+    clear_pad(&mut session, 3).expect("clear");
+    play_asked(&mut session, again).expect("play");
+    assert_heard(&mut engine, MIC, "the loop");
+}
