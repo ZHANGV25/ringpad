@@ -57,6 +57,7 @@ describe('tauri api', () => {
       [() => tauriApi.renamePad({ slot: 0, name: 'A' }), 'rename_pad', { slot: 0, name: 'A' }],
       [() => tauriApi.setPadVolume({ slot: 0, volume: 0.5 }), 'set_pad_volume', { slot: 0, volume: 0.5 }],
       [() => tauriApi.setPadHotkey({ slot: 0, hotkey: null }), 'set_pad_hotkey', { slot: 0, hotkey: null }],
+      [() => tauriApi.setPadMode({ slot: 3, mode: 'loop' }), 'set_pad_mode', { slot: 3, mode: 'loop' }],
       [() => tauriApi.clearPad({ slot: 0 }), 'clear_pad', { slot: 0 }],
       [() => tauriApi.beginKeyCapture(), 'begin_key_capture'],
       [() => tauriApi.cancelKeyCapture(), 'cancel_key_capture'],

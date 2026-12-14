@@ -26,7 +26,7 @@ export function makeClip(id: string, seconds: number, random: () => number): Cli
 export function makePad(slot: number, name: string, seconds: number, source: number[], hotkey: string | null): PadInfo {
   const stride = Math.max(1, Math.floor(source.length / 48))
   const peaks = Array.from({ length: 48 }, (_, index) => source[index * stride] ?? 0)
-  return { slot, name, seconds, volume: 0.8, hotkey, peaks }
+  return { slot, name, seconds, volume: 0.8, hotkey, mode: 'restart', peaks }
 }
 
 export function makePeaks(count: number, seed: number, random: () => number): number[] {

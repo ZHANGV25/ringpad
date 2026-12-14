@@ -8,7 +8,7 @@ use ringpad_core::pads::{PadBank, PadSlot};
 use ringpad_windows::{DeviceDirection, VirtualCable};
 use serde::Serialize;
 
-use crate::pads_store::{PadsStore, PAD_COUNT};
+use crate::pads_store::{PadsStore, PlayModeSetting, PAD_COUNT};
 use crate::settings::Settings;
 
 /// Device metadata for the UI.
@@ -87,6 +87,8 @@ pub struct PadInfo {
     pub volume: f32,
     /// Pad hotkey.
     pub hotkey: Option<String>,
+    /// What a press does: restart, overlap, stop or loop.
+    pub mode: PlayModeSetting,
     /// Waveform peaks.
     pub peaks: Vec<f32>,
 }
@@ -113,8 +115,10 @@ pub struct Playback {
     pub previewing: bool,
     /// Save-arm is active.
     pub save_armed: bool,
-    /// The pad (0-based) being sent, or `None` when the clip is (or nothing is).
+    /// A pad (0-based) being sent, or `None` when the clip is (or nothing is).
     pub pad: Option<usize>,
+    /// Every pad sounding now, by zero-based slot. Several can be true when pads overlap.
+    pub pads_playing: [bool; PAD_COUNT],
 }
 
 /// Talk state for the UI.
@@ -251,6 +255,7 @@ pub fn pad_info(slot: &PadSlot, rate: u32) -> PadInfo {
         seconds: slot.clip.len() as f32 / rate as f32,
         volume: slot.volume,
         hotkey: slot.hotkey.clone(),
+        mode: slot.mode.into(),
         peaks: peaks(&slot.clip, 48),
     }
 }

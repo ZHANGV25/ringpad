@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { DEFAULT_PAD_HOTKEYS, type ClipInfo, type PadInfo, type Playback } from '../../engine/types'
+import { DEFAULT_PAD_HOTKEYS, type ClipInfo, type PadInfo, type Playback, type PlayMode } from '../../engine/types'
 import { IconButton, KeyChip } from '../../components/controls'
 import { MoreIcon, PlusIcon } from '../../components/icons'
 import { Waveform } from '../../components/Waveform'
@@ -42,7 +42,7 @@ export function PadGrid({ pads, clip, playback, dragSlot }: PadGridProps) {
             slot={slot}
             canTakeClip={clip !== null}
             dragging={dragSlot === slot}
-            playing={playback.sending && playback.pad === slot}
+            playing={playback.padsPlaying ? playback.padsPlaying[slot] === true : playback.sending && playback.pad === slot}
             onMenu={() => setMenuSlot(slot)}
           />
         ))}
@@ -56,6 +56,9 @@ export function PadGrid({ pads, clip, playback, dragSlot }: PadGridProps) {
 export function padsHint(filled: number): string {
   return filled === 0 ? 'Fill a pad, then press its key' : 'Click a pad or press its key'
 }
+
+/** Shown on a pad that does not simply restart, so its mode is visible without opening it. */
+const MODE_MARKS: Record<Exclude<PlayMode, 'restart'>, string> = { overlap: 'Overlap', stop: 'Stop', loop: 'Loop' }
 
 interface PadKeyProps {
   pad: PadInfo | null
@@ -71,7 +74,8 @@ function PadKey({ pad, slot, canTakeClip, dragging, playing, onMenu }: PadKeyPro
   const hotkey = pad?.hotkey ?? DEFAULT_PAD_HOTKEYS[slot] ?? null
   const cap = useRef<HTMLButtonElement>(null)
   const fill = useRef<HTMLSpanElement>(null)
-  usePlayhead(fill, playing, pad?.seconds ?? 0)
+  const mode = pad?.mode ?? 'restart'
+  usePlayhead(fill, playing, pad?.seconds ?? 0, mode === 'loop')
   usePressWhenPlayed(cap, playing)
 
   const press = () => {
@@ -80,7 +84,9 @@ function PadKey({ pad, slot, canTakeClip, dragging, playing, onMenu }: PadKeyPro
     else void api.pickSoundFile().then((path) => (path ? api.importPad({ slot, path }) : null))
   }
   const name = dragging ? 'Drop here' : (pad?.name ?? (canTakeClip ? 'Save clip' : 'Add sound'))
-  const label = pad ? `Play ${pad.name}` : canTakeClip ? `Save the clip to pad ${slot + 1}` : `Add a sound to pad ${slot + 1}`
+  // A pad that stops on a second press says so while it plays.
+  const stops = playing && (mode === 'stop' || mode === 'loop')
+  const label = pad ? `${stops ? 'Stop' : 'Play'} ${pad.name}` : canTakeClip ? `Save the clip to pad ${slot + 1}` : `Add a sound to pad ${slot + 1}`
   const state = pad ? 'filled' : canTakeClip ? 'empty open' : 'empty'
   return (
     <div
@@ -103,6 +109,7 @@ function PadKey({ pad, slot, canTakeClip, dragging, playing, onMenu }: PadKeyPro
         <span className="pad-fill" ref={fill} aria-hidden="true" />
         <span className="pad-top">
           {hotkey ? <KeyChip name={hotkey} faint={!pad} /> : <span className="pad-slot numeric">{slot + 1}</span>}
+          {mode !== 'restart' ? <span className="pad-mode">{MODE_MARKS[mode]}</span> : null}
         </span>
         <span className="pad-face">{pad ? <Waveform peaks={pad.peaks} className="pad-wave" label={`${pad.name} waveform`} /> : <PlusIcon />}</span>
         <span className="pad-name">{name}</span>

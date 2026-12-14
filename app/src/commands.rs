@@ -16,6 +16,7 @@ use crate::command_support::{
 };
 use crate::dto::{self, AudioApp, ClipInfo, DeviceInfo, MicUser, PadInfo, Snapshot};
 use crate::import;
+use crate::pads_store::PlayModeSetting;
 use crate::runtime::AppState;
 use crate::settings;
 
@@ -307,12 +308,14 @@ pub async fn import_pad(
     {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
         let mut store = state.pads_store.lock().map_err(lock_error)?;
+        let even_loudness = session.even_loudness;
         import::import_pad_file(
             &PathBuf::from(path),
             one,
             &state.paths.slots_dir,
             &mut session.pads,
             &mut store,
+            even_loudness,
         )
         .map_err(string_error)?;
         store.save(&state.paths.pads_json).map_err(string_error)?;
@@ -379,6 +382,30 @@ pub async fn set_pad_volume(
     pad_by_slot(&state, one)
 }
 
+/// Sets what a press does to a pad: restart, overlap, stop or loop.
+#[tauri::command]
+pub async fn set_pad_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    slot: usize,
+    mode: PlayModeSetting,
+) -> Result<PadInfo, String> {
+    let one = slot_one_based(slot)?;
+    {
+        let mut session = state.runtime.session.lock().map_err(lock_error)?;
+        session
+            .pads
+            .set_mode(one, mode.into())
+            .map_err(string_error)?;
+        // A loop that is running would otherwise have no press left to stop it.
+        session.handle.stop_pad_voices(one).map_err(string_error)?;
+        save_pad_metadata(&state, &session.pads)?;
+    }
+    emit_pads(&app, &state)?;
+    emit_playback(&app, &state);
+    pad_by_slot(&state, one)
+}
+
 /// Sets pad hotkey.
 #[tauri::command]
 pub async fn set_pad_hotkey(
@@ -426,6 +453,7 @@ pub async fn clear_pad(
     {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
         session.pads.clear(one).map_err(string_error)?;
+        let _ = session.handle.stop_pad_voices(one);
         let _ = std::fs::remove_file(import::slot_path(&state.paths.slots_dir, one));
         let mut store = state.pads_store.lock().map_err(lock_error)?;
         store.reset_slot(one);

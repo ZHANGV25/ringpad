@@ -131,12 +131,22 @@ impl EngineHandle {
     /// Queues immediate send playback of `clip` (a pad or the test tone) without blocking.
     /// The loaded clip stays as it was, so Send and Save still use it afterwards.
     pub fn play_send_clip(&mut self, clip: Clip) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::PlaySend(clip))
+        self.push(EngineCommand::PlaySend(clip))?;
+        self.voices_cut();
+        Ok(())
+    }
+
+    /// Marks every pad voice as stopped at once, not when the audio thread gets to the command
+    /// that cuts them, so a press right after a stop starts the pad instead of "stopping" it.
+    fn voices_cut(&self) {
+        self.shared.voices_playing.store(0, Ordering::Release);
     }
 
     /// Queues replay of the mirrored send clip without blocking.
     pub fn replay_send_clip(&mut self) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::ReplaySend)
+        self.push(EngineCommand::ReplaySend)?;
+        self.voices_cut();
+        Ok(())
     }
 
     /// Queues headphones-only preview playback without blocking.
@@ -144,9 +154,43 @@ impl EngineHandle {
         self.push(EngineCommand::PlayPreview(clip))
     }
 
+    /// Queues a pad on its own voice, on top of whatever plays, without blocking. `slot` is the
+    /// one-based pad; `looped` repeats it until [`EngineHandle::stop_pad_voices`] or a stop.
+    pub fn play_pad_voice(
+        &mut self,
+        clip: Clip,
+        gain: f32,
+        slot: usize,
+        looped: bool,
+    ) -> Result<(), EngineCommandError> {
+        self.push(EngineCommand::PlayVoice {
+            clip,
+            gain,
+            slot,
+            looped,
+        })?;
+        // Marked as playing at once, not when the audio thread gets to the command, so a quick
+        // second press finds the pad playing and stops it.
+        if let Some(bit) = pad_bit(slot) {
+            self.shared.voices_playing.fetch_or(bit, Ordering::AcqRel);
+        }
+        Ok(())
+    }
+
+    /// Queues a stop for every voice of one pad (one-based) without blocking.
+    pub fn stop_pad_voices(&mut self, slot: usize) -> Result<(), EngineCommandError> {
+        self.push(EngineCommand::StopVoices(slot))?;
+        if let Some(bit) = pad_bit(slot) {
+            self.shared.voices_playing.fetch_and(!bit, Ordering::AcqRel);
+        }
+        Ok(())
+    }
+
     /// Queues send-player stop without blocking.
     pub fn stop_send(&mut self) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::StopSend)
+        self.push(EngineCommand::StopSend)?;
+        self.voices_cut();
+        Ok(())
     }
 
     /// Queues preview-player stop without blocking.
@@ -156,7 +200,9 @@ impl EngineHandle {
 
     /// Queues stop for every player without blocking.
     pub fn stop_all(&mut self) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::StopAll)
+        self.push(EngineCommand::StopAll)?;
+        self.voices_cut();
+        Ok(())
     }
 
     /// Drops clips retired by the audio thread.
@@ -201,6 +247,20 @@ impl EngineHandle {
         self.shared.sending.load(Ordering::Acquire)
     }
 
+    /// Returns true while the send player itself (the clip, the test tone or a pad that plays
+    /// alone) has sound left, whatever the overlapping pads are doing.
+    #[must_use]
+    pub fn send_player_playing(&self) -> bool {
+        self.shared.player_playing.load(Ordering::Acquire)
+    }
+
+    /// Returns true while the one-based pad plays on a voice of its own.
+    #[must_use]
+    pub fn pad_voice_playing(&self, slot: usize) -> bool {
+        pad_bit(slot)
+            .is_some_and(|bit| self.shared.voices_playing.load(Ordering::Acquire) & bit != 0)
+    }
+
     /// Returns true when the audio thread reports preview playback.
     #[must_use]
     pub fn previewing(&self) -> bool {
@@ -224,6 +284,11 @@ impl EngineHandle {
     }
 }
 
+/// The bit for a one-based pad in `SharedState::voices_playing`.
+fn pad_bit(slot: usize) -> Option<u32> {
+    (1..=32).contains(&slot).then(|| 1 << (slot - 1))
+}
+
 pub(crate) struct SharedState {
     pub(crate) history: History,
     pub(crate) monitor_volume: AtomicF32,
@@ -232,6 +297,9 @@ pub(crate) struct SharedState {
     pub(crate) ducking: AtomicBool,
     pub(crate) mic_open: AtomicBool,
     pub(crate) sending: AtomicBool,
+    pub(crate) player_playing: AtomicBool,
+    /// One bit per pad with a voice playing: bit 0 is pad 1.
+    pub(crate) voices_playing: AtomicU32,
     pub(crate) previewing: AtomicBool,
     pub(crate) source_peak: AtomicF32,
     pub(crate) mic_peak: AtomicF32,
@@ -257,6 +325,8 @@ impl SharedState {
             ducking: AtomicBool::new(ducking),
             mic_open: AtomicBool::new(true),
             sending: AtomicBool::new(false),
+            player_playing: AtomicBool::new(false),
+            voices_playing: AtomicU32::new(0),
             previewing: AtomicBool::new(false),
             source_peak: AtomicF32::new(0.0),
             mic_peak: AtomicF32::new(0.0),
@@ -287,6 +357,13 @@ pub(crate) enum EngineCommand {
     PlaySend(Clip),
     ReplaySend,
     PlayPreview(Clip),
+    PlayVoice {
+        clip: Clip,
+        gain: f32,
+        slot: usize,
+        looped: bool,
+    },
+    StopVoices(usize),
     StopSend,
     StopPreview,
     StopAll,

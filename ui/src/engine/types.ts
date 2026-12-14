@@ -73,6 +73,8 @@ export interface Settings {
   talkLeadMs: number
   talkTailMs: number
   talkOnlyApp: string | null
+  /** New clips and imported sounds are brought to the same loudness (-18 LUFS). */
+  evenLoudness: boolean
 }
 
 export type EngineStatus =
@@ -90,12 +92,24 @@ export interface ClipInfo {
   savedPath: string | null
 }
 
+/**
+ * What a press does to a pad's sound.
+ * - restart: plays alone, cutting other sounds; pressing again starts it over.
+ * - overlap: plays over other sounds; pressing again adds another copy.
+ * - stop: plays over other sounds; pressing again stops it.
+ * - loop: plays over other sounds, round and round, until pressed again.
+ */
+export type PlayMode = 'restart' | 'overlap' | 'stop' | 'loop'
+
+export const PLAY_MODES: readonly PlayMode[] = ['restart', 'overlap', 'stop', 'loop']
+
 export interface PadInfo {
   slot: number
   name: string
   seconds: number
   volume: number
   hotkey: string | null
+  mode: PlayMode
   peaks: number[]
 }
 
@@ -109,8 +123,10 @@ export interface Playback {
   sending: boolean
   previewing: boolean
   saveArmed: boolean
-  /** The pad being sent, when what is playing is a pad rather than the clip. */
+  /** A pad being sent, when what is playing is a pad rather than the clip. */
   pad?: number | null
+  /** Every pad sounding now, by slot. Several are true when pads overlap. */
+  padsPlaying?: boolean[]
 }
 
 export interface TalkState {
@@ -178,6 +194,7 @@ export const DEFAULT_SETTINGS: Settings = {
   talkLeadMs: 100,
   talkTailMs: 250,
   talkOnlyApp: null,
+  evenLoudness: true,
 }
 
 export const DEFAULT_TALK: TalkState = { micOpen: true, holding: [], blocked: null }

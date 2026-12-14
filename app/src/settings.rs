@@ -139,6 +139,8 @@ pub struct Settings {
     pub talk_tail_ms: u32,
     /// Optional foreground executable gate for game talk keys.
     pub talk_only_app: Option<String>,
+    /// Bring new clips and imported sounds to the same loudness (-18 LUFS, peaks at -1 dBFS).
+    pub even_loudness: bool,
 }
 
 /// Settings persistence error.
@@ -197,6 +199,7 @@ impl Default for Settings {
             talk_lead_ms: 100,
             talk_tail_ms: 250,
             talk_only_app: None,
+            even_loudness: true,
         }
     }
 }
@@ -415,6 +418,72 @@ mod tests {
         assert!(json.contains("talk"));
         let back: Settings = serde_json::from_str(&json).expect("deserialize settings");
         assert_eq!(back, Settings::default());
+    }
+
+    /// A settings.json exactly as version 0.1.2 wrote it: no `evenLoudness`.
+    const SETTINGS_JSON_0_1_2: &str = r#"{
+  "theme": "dark",
+  "source": { "kind": "default" },
+  "relaySource": false,
+  "virtualOutput": "cable-in",
+  "mic": "mic-1",
+  "micEnabled": true,
+  "headphones": null,
+  "sendVolume": 0.35,
+  "monitorVolume": 0.6,
+  "ducking": false,
+  "historySeconds": 45.0,
+  "grabSeconds": 8.0,
+  "hotkeys": { "grab": "f8", "send": "f7", "sendAlt": "mouse5", "stop": "f9", "save": "f6", "talk": null },
+  "startMinimized": true,
+  "startWithWindows": false,
+  "clipRetentionDays": 7,
+  "firstRunDone": true,
+  "micMode": "open",
+  "pressTalkKeys": "off",
+  "gameTalkKeys": ["v"],
+  "talkLeadMs": 100,
+  "talkTailMs": 250,
+  "talkOnlyApp": null
+}"#;
+
+    #[test]
+    fn a_settings_file_from_before_even_loudness_loads_with_every_value_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        fs::write(&path, SETTINGS_JSON_0_1_2).expect("write settings");
+        let loaded = load(&path).expect("load");
+        assert!(!dir.path().join("settings.json.bad").exists());
+        assert_eq!(
+            loaded,
+            Settings {
+                theme: ThemePreference::Dark,
+                virtual_output: Some("cable-in".to_string()),
+                mic: Some("mic-1".to_string()),
+                send_volume: 0.35,
+                ducking: false,
+                history_seconds: 45.0,
+                grab_seconds: 8.0,
+                start_minimized: true,
+                first_run_done: true,
+                even_loudness: true,
+                ..Settings::default()
+            }
+        );
+    }
+
+    #[test]
+    fn even_loudness_can_be_turned_off_and_stays_off() {
+        let off = apply_patch(
+            &Settings::default(),
+            serde_json::json!({"evenLoudness": false}),
+        )
+        .expect("patch");
+        assert!(!off.even_loudness);
+        let json = serde_json::to_string(&off).expect("serialize");
+        assert!(json.contains("\"evenLoudness\":false"));
+        let back: Settings = serde_json::from_str(&json).expect("deserialize");
+        assert!(!back.even_loudness);
     }
 
     #[test]

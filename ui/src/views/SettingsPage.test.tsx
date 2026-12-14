@@ -237,6 +237,25 @@ describe('clips tab', () => {
   })
 })
 
+describe('even loudness', () => {
+  it('is on for a new install, says what it covers, and can be turned off', async () => {
+    const api = await openSettings()
+    openTab('Clips')
+    const toggle = screen.getByRole('switch', { name: /Even out loudness/ }) as HTMLInputElement
+    expect(toggle.checked).toBe(true)
+    expect(screen.getByText('New clips and sounds you add all play equally loud. Sounds already on pads stay as they are.')).toBeTruthy()
+    fireEvent.click(toggle)
+    await waitFor(async () => expect((await settingsOf(api)).evenLoudness).toBe(false))
+    expect((screen.getByRole('switch', { name: /Even out loudness/ }) as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('shows a saved choice', async () => {
+    await openSettings(makeApi({ settings: { evenLoudness: false } }))
+    openTab('Clips')
+    expect((screen.getByRole('switch', { name: /Even out loudness/ }) as HTMLInputElement).checked).toBe(false)
+  })
+})
+
 describe('keys tab', () => {
   it('says what each key does and leaves the talk key to Mic', async () => {
     await openSettings()

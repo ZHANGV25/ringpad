@@ -17,6 +17,20 @@ pub enum PadError {
     },
 }
 
+/// What a press does to a pad's sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayMode {
+    /// Plays alone: it cuts whatever is playing, and pressing again starts it over.
+    #[default]
+    Restart,
+    /// Plays on top of other sounds; pressing again adds another copy.
+    Overlap,
+    /// Plays on top of other sounds; pressing again stops it.
+    Stop,
+    /// Plays on top of other sounds, round and round, until pressed again.
+    Loop,
+}
+
 /// One filled pad slot.
 #[derive(Clone)]
 pub struct PadSlot {
@@ -28,6 +42,8 @@ pub struct PadSlot {
     pub volume: f32,
     /// Optional hotkey label.
     pub hotkey: Option<String>,
+    /// What a press does.
+    pub mode: PlayMode,
     /// Immutable clip buffer.
     pub clip: Clip,
 }
@@ -68,6 +84,7 @@ impl PadBank {
             name: name.into(),
             volume: 1.0,
             hotkey: None,
+            mode: PlayMode::default(),
             clip,
         });
         Ok(())
@@ -109,6 +126,15 @@ impl PadBank {
         self.check(slot)?;
         if let Some(pad) = self.slots[slot - 1].as_mut() {
             pad.hotkey = hotkey;
+        }
+        Ok(())
+    }
+
+    /// Sets what a press does to a filled slot; empty slots are ignored after bounds checking.
+    pub fn set_mode(&mut self, slot: usize, mode: PlayMode) -> Result<(), PadError> {
+        self.check(slot)?;
+        if let Some(pad) = self.slots[slot - 1].as_mut() {
+            pad.mode = mode;
         }
         Ok(())
     }

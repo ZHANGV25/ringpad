@@ -67,6 +67,7 @@ impl AppState {
         let (_, handle) = Engine::new(EngineConfig::new(48_000, 48_000, None, 48_000));
         let mut session = Session::new(handle);
         session.seconds = settings.grab_seconds;
+        session.even_loudness = settings.even_loudness;
         session.clips_dir = Some(paths.clips_dir.clone());
         session.slots_dir = Some(paths.slots_dir.clone());
         let _ = load_slots(&mut session);
@@ -362,6 +363,7 @@ impl AppRuntime {
         }
         session.pads = pads;
         session.seconds = settings.grab_seconds;
+        session.even_loudness = settings.even_loudness;
         session.clips_dir = Some(paths.clips_dir.clone());
         session.slots_dir = Some(paths.slots_dir.clone());
         pads_store.apply_to_bank(&mut session.pads);
