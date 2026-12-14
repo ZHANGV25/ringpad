@@ -83,6 +83,7 @@ export class FakeEngineApi implements EngineApi {
 
   async getSnapshot(): Promise<Snapshot> {
     return {
+      page: 1,
       version: '0.1.0',
       backend: 'fake',
       status: this.status,

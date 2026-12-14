@@ -36,7 +36,7 @@ async function flush(): Promise<void> {
 
 beforeEach(() => {
   tauri.invoke.mockClear()
-  tauri.invoke.mockImplementation(async () => 'ok')
+  tauri.invoke.mockImplementation(async (name) => (name === 'get_snapshot' ? { page: 1 } : 'ok'))
   tauri.unlisten.mockClear()
   tauri.listeners.clear()
 })
@@ -163,7 +163,7 @@ function orders(): Array<{ page: number; count: number }> {
 }
 
 describe('a slider dragged faster than the disk', () => {
-  /** The backend never answers: closing the window now must lose nothing. */
+  /** The backend never answers a change: closing the window now must lose nothing. */
   beforeEach(() => {
     tauri.invoke.mockImplementation(() => new Promise(() => undefined))
   })
@@ -190,15 +190,34 @@ describe('a slider dragged faster than the disk', () => {
     expect(new Set(orders().map((order) => order.page)).size).toBe(1)
   })
 
-  it('gets a page number of its own when the window is opened again', async () => {
-    void tauriApi.setPadVolume({ slot: 0, volume: 0.9 })
+  it('carries the page number the backend gave this page, whatever the clock says', async () => {
+    /** Opens the window: a page that loads, and gets its number with the snapshot. */
+    const open = async (page: number) => {
+      vi.resetModules()
+      const opened = await import('./tauriApi')
+      tauri.invoke.mockResolvedValueOnce({ page })
+      await opened.tauriApi.getSnapshot()
+      tauri.invoke.mockClear()
+      return opened.tauriApi
+    }
+    const first = await open(3)
+    void first.setPadVolume({ slot: 0, volume: 0.9 })
+    expect(orders()).toEqual([{ page: 3, count: 1 }])
+    const reopened = await open(4)
+    void reopened.setPadVolume({ slot: 0, volume: 0.8 })
+    void reopened.updateSettings({ patch: { sendVolume: 0.8 } })
+    expect(orders()).toEqual([{ page: 4, count: 1 }, { page: 4, count: 2 }])
+  })
+
+  it('keeps the newest number when the page asked twice and the answers crossed', async () => {
     vi.resetModules()
-    vi.setSystemTime(Date.now() + 1000)
-    const reopened = await import('./tauriApi')
-    void reopened.tauriApi.setPadVolume({ slot: 0, volume: 0.8 })
-    const [before, after] = orders()
-    expect(after?.page).not.toBe(before?.page)
-    expect(after?.count).toBe(1)
-    vi.useRealTimers()
+    const { tauriApi: page } = await import('./tauriApi')
+    for (const number of [6, 5]) {
+      tauri.invoke.mockResolvedValueOnce({ page: number })
+      await page.getSnapshot()
+    }
+    tauri.invoke.mockClear()
+    void page.setPadVolume({ slot: 0, volume: 0.8 })
+    expect(orders()).toEqual([{ page: 6, count: 1 }])
   })
 })

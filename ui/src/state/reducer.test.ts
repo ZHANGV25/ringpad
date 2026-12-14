@@ -4,6 +4,7 @@ import { engineReducer, initialEngineState } from './reducer'
 
 function sampleSnapshot(): Snapshot {
   return {
+    page: 1,
     version: '1',
     backend: 'test',
     status: { kind: 'running', sourceLabel: 'Discord' },

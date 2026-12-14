@@ -1,10 +1,11 @@
 //! Changes the web view sends faster than the disk takes them: a dragged slider, quick clicks.
 //!
 //! The web view sends each one at once, so closing the window right after a drag loses nothing.
-//! Tauri runs commands side by side, so they can get here in any order. The web view numbers them
-//! ([`Order`]), and for every value the newest one wins.
+//! Tauri runs commands side by side, so they can get here in any order, and even after the window
+//! was opened again. They are numbered ([`Order`]), and for every value the newest one wins.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use ringpad_core::actions;
@@ -18,39 +19,41 @@ use crate::dto::TalkState;
 use crate::runtime::AppState;
 use crate::settings::{self, Settings};
 
-/// Where a change stands among the others the web view sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// Where a change stands among the others the web view sent. The greater one was sent later: by a
+/// page that was opened later, or later by the same page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 pub struct Order {
-    /// Different each time the page loads. The window can be closed and opened again, and the new
-    /// page counts from one.
+    /// The number [`Newest::next_page`] gave the page. The window can be closed and opened again,
+    /// and the new page counts from one.
     pub page: u64,
     /// Grows with every change the page sends.
     pub count: u64,
 }
 
-impl Order {
-    /// Whether the same page sent `other` after this one.
-    fn is_before(self, other: Self) -> bool {
-        self.page == other.page && self.count < other.count
-    }
-}
-
 /// The newest change seen for each value.
 #[derive(Debug, Default)]
-pub struct Newest(Mutex<HashMap<String, Order>>);
+pub struct Newest {
+    seen: Mutex<HashMap<String, Order>>,
+    pages: AtomicU64,
+}
 
 impl Newest {
+    /// Numbers a page of the web view that opens. Given out here and not taken from a clock, which
+    /// can be set back.
+    pub fn next_page(&self) -> u64 {
+        self.pages.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     fn note(&self, value: &str, order: Order) {
-        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let newer = seen.get(value).is_some_and(|seen| order.is_before(*seen));
-        if !newer {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.get(value).is_none_or(|seen| *seen < order) {
             seen.insert(value.to_string(), order);
         }
     }
 
     fn has_newer(&self, value: &str, order: Order) -> bool {
-        let seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.get(value).is_some_and(|seen| order.is_before(*seen))
+        let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.get(value).is_some_and(|seen| *seen > order)
     }
 }
 
@@ -178,7 +181,7 @@ mod tests {
     use crate::runtime::test_support::{new_engine, state_in};
     use ringpad_core::clip::clip_from_vec;
     use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use std::thread;
 
     fn sent(count: u64) -> Order {
@@ -232,6 +235,23 @@ mod tests {
         change(&state, json!({ "sendVolume": 0.2 }), sent(50)).expect("change");
         let now = change(&state, json!({ "sendVolume": 0.7 }), again).expect("change");
         assert_eq!(now.send_volume, 0.7);
+    }
+
+    /// The last values of a drag can still be on their way when the window is closed, opened again
+    /// and used.
+    #[test]
+    fn a_late_change_from_a_closed_window_changes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = with_a_pad(dir.path());
+        let [first, second] = [(); 2].map(|()| state.newest.next_page());
+        let [late, now] = [(first, 50), (second, 1)].map(|(page, count)| Order { page, count });
+        assert_eq!(set_pad_volume(&state, 3, 0.7, now), Ok(true));
+        assert_eq!(set_pad_volume(&state, 3, 0.2, late), Ok(false));
+        assert_eq!(volumes(&state), [0.7; 2]);
+        change(&state, json!({ "sendVolume": 0.7, "ducking": false }), now).expect("change");
+        let late = change(&state, json!({ "sendVolume": 0.2, "ducking": true }), late);
+        let late = late.expect("change");
+        assert_eq!((late.send_volume, late.ducking), (0.7, false));
     }
 
     /// The window is closed right after a drag: every value is on its way, and one is being saved.

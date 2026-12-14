@@ -54,21 +54,29 @@ interface Order {
  * the wrong way round, and it keeps the newest of each value. Nothing waits here: what waits in the
  * web view is lost when the window closes.
  */
-function numbered(): () => Order {
-  const page = Date.now()
+function numbered() {
+  // The backend's number for this page comes with the snapshot, and no control shows before that.
+  let page = 0
   let count = 0
-  return () => ({ page, count: ++count })
+  return {
+    next: (): Order => ({ page, count: ++count }),
+    async openPage(answer: Promise<Snapshot>): Promise<Snapshot> {
+      const snapshot = await answer
+      page = Math.max(page, snapshot.page)
+      return snapshot
+    },
+  }
 }
 
-const nextOrder = numbered()
+const order = numbered()
 
 export const tauriApi: EngineApi = {
-  getSnapshot: () => command<Snapshot>('get_snapshot'),
+  getSnapshot: () => order.openPage(command<Snapshot>('get_snapshot')),
   listDevices: () => command<DeviceInfo[]>('list_devices'),
   listAudioApps: () => command<AudioApp[]>('list_audio_apps'),
   micUsers: () => command<MicUser[]>('mic_users'),
   updateSettings: (args: { patch: SettingsPatch }) =>
-    command<Settings>('update_settings', { ...args, order: nextOrder() }),
+    command<Settings>('update_settings', { ...args, order: order.next() }),
   grabClip: () => command<ClipInfo>('grab_clip'),
   previewClip: () => command<void>('preview_clip'),
   sendClip: () => command<void>('send_clip'),
@@ -79,7 +87,7 @@ export const tauriApi: EngineApi = {
   pickSoundFile: () => command<string | null>('pick_sound_file'),
   renamePad: (args: { slot: number; name: string }) => command<PadInfo>('rename_pad', args),
   setPadVolume: (args: { slot: number; volume: number }) =>
-    command<PadInfo>('set_pad_volume', { ...args, order: nextOrder() }),
+    command<PadInfo>('set_pad_volume', { ...args, order: order.next() }),
   setPadHotkey: (args: { slot: number; hotkey: string | null }) => command<PadInfo>('set_pad_hotkey', args),
   setPadMode: (args: { slot: number; mode: PlayMode }) => command<PadInfo>('set_pad_mode', args),
   setPadMuteMic: (args: { slot: number; muteMic: boolean }) => command<PadInfo>('set_pad_mute_mic', args),

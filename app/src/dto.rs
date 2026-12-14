@@ -171,6 +171,8 @@ pub enum EngineStatus {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// The number of the page that asked, for the changes it sends (`changes::Order`).
+    pub page: u64,
     /// App version.
     pub version: &'static str,
     /// Backend name.

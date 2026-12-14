@@ -47,6 +47,7 @@ pub async fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String
     };
     let talk = state.talk.lock().map_err(lock_error)?.snapshot();
     Ok(Snapshot {
+        page: state.newest.next_page(),
         version: env!("CARGO_PKG_VERSION"),
         backend: ringpad_windows::backend_name(),
         status,

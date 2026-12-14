@@ -40,7 +40,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 
 `Playback`: `sending`, `previewing`, `saveArmed`, `pad` (a 0-based pad being sent, or `null` when the clip is or nothing is), `padsPlaying` (eight booleans by slot: every pad sounding now, several when pads overlap). While the clip is going out `pad` is `null` even if pads play over it.
 
-`Snapshot`: version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk.
+`Snapshot`: page, version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk. `page` is the number of the page that asked; see `order` under `set_pad_volume`.
 
 `CableInstall`: `installed | declined | needsRestart`.
 
@@ -63,7 +63,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `set_pad_volume({ slot, volume, order }) -> PadInfo`: also changes the pad while it sounds, in every play mode. The new level is reached within 8 ms, as a ramp and not a jump, so a dragged slider does not click.
 - `set_pad_hotkey({ slot, hotkey }) -> PadInfo`
 - `set_pad_mode({ slot, mode }) -> PadInfo`: `mode` is `restart`, `overlap`, `stop` or `loop`. Stops the pad if it is playing, so a running loop is not left without a press to stop it.
-- `order` is `{ page, count }`: `page` differs each time the page loads, and `count` grows with every `set_pad_volume` and `update_settings` the page sends. Commands run side by side, so a later one can arrive first; the backend keeps the newest value of each pad volume and each setting (`app/src/changes.rs`). The UI sends every change at once and never holds one back, because what waits in the web view is lost when the window closes. While a slider is dragged the backend skips the values that a newer one overtook.
+- `order` is `{ page, count }`: `page` is the number from the page's snapshot, which grows each time a page opens, and `count` grows with every `set_pad_volume` and `update_settings` the page sends. Commands run side by side, so a later one can arrive first, also one from a window that was opened again; the backend keeps the newest value of each pad volume and each setting (`app/src/changes.rs`). The UI sends every change at once and never holds one back, because what waits in the web view is lost when the window closes. While a slider is dragged the backend skips the values that a newer one overtook.
 - `set_pad_mute_mic({ slot, muteMic }) -> PadInfo`: also takes effect for the pad while it sounds.
 - `clear_pad({ slot })`
 - `begin_key_capture()`

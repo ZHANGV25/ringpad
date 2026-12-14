@@ -138,6 +138,8 @@ export interface TalkState {
 }
 
 export interface Snapshot {
+  /** This page's number. The backend counts up, so it can tell a closed window's changes from a newer one's. */
+  page: number
   version: string
   backend: string
   status: EngineStatus
