@@ -179,12 +179,21 @@ export class FakeEngineApi implements EngineApi {
     if (!this.clip) {
       throw new Error('No clip to save')
     }
-    const pad = makePad(slot, `Pad ${slot + 1}`, this.clip.seconds, this.clip.peaks, DEFAULT_PAD_HOTKEYS[slot] ?? null)
-    this.pads = this.pads.map((current, index) => (index === slot ? pad : current))
+    const name = this.pads[slot]?.name ?? `Pad ${slot + 1}`
+    const pad = this.putSound(slot, name, this.clip.seconds, this.clip.peaks)
     this.playback = { ...this.playback, saveArmed: false }
     this.emit('pads', clonePads(this.pads))
     this.emit('playback', { ...this.playback })
     return clonePad(pad)
+  }
+
+  /** Puts a sound on a pad. Like the real engine, a pad that had one keeps its volume, key, mode and mic switch. */
+  private putSound(slot: number, name: string, seconds: number, peaks: number[]): PadInfo {
+    const fresh = makePad(slot, name, seconds, peaks, DEFAULT_PAD_HOTKEYS[slot] ?? null)
+    const before = this.pads[slot]
+    const pad = before ? { ...before, name, seconds: fresh.seconds, peaks: fresh.peaks } : fresh
+    this.pads = this.pads.map((current, index) => (index === slot ? pad : current))
+    return pad
   }
 
   async playPad({ slot }: { slot: number }): Promise<void> {
@@ -263,10 +272,7 @@ export class FakeEngineApi implements EngineApi {
 
   async importPad({ slot, path }: { slot: number; path: string }): Promise<PadInfo> {
     const name = cleanName(path) || `Pad ${slot + 1}`
-    const made = makePad(slot, name, 2.8, makePeaks(120, slot + 9, this.random), DEFAULT_PAD_HOTKEYS[slot] ?? null)
-    const before = this.pads[slot]
-    const pad = { ...made, mode: before?.mode ?? made.mode, muteMic: before?.muteMic ?? made.muteMic }
-    this.pads = this.pads.map((current, index) => (index === slot ? pad : current))
+    const pad = this.putSound(slot, name, 2.8, makePeaks(120, slot + 9, this.random))
     this.emit('pads', clonePads(this.pads))
     return clonePad(pad)
   }

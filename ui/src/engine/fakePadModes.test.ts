@@ -123,6 +123,27 @@ describe('fake engine play modes', () => {
     api.dispose()
   })
 
+  it('changes only the sound when a clip is saved over a pad, and only the name too for a file', async () => {
+    const api = await board()
+    await api.renamePad({ slot: 1, name: 'Airhorn' })
+    await api.setPadVolume({ slot: 1, volume: 0.3 })
+    await api.setPadHotkey({ slot: 1, hotkey: 'f5' })
+    await api.setPadMode({ slot: 1, mode: 'loop' })
+    await api.setPadMuteMic({ slot: 1, muteMic: true })
+    const kept = { slot: 1, name: 'Airhorn', volume: 0.3, hotkey: 'f5', mode: 'loop', muteMic: true }
+
+    await api.updateSettings({ patch: { grabSeconds: 9 } })
+    await api.grabClip()
+    expect(await api.saveClipToPad({ slot: 1 })).toMatchObject({ ...kept, seconds: 9 })
+    expect((await api.getSnapshot()).pads[1]).toMatchObject({ ...kept, seconds: 9 })
+    expect(await api.importPad({ slot: 1, path: 'C:/Sounds/horn.mp3' })).toMatchObject({ ...kept, name: 'horn', seconds: 2.8 })
+
+    // A cleared pad starts fresh.
+    await api.clearPad({ slot: 1 })
+    expect(await api.saveClipToPad({ slot: 1 })).toMatchObject({ name: 'Pad 2', hotkey: 'f2', mode: 'restart', muteMic: false })
+    api.dispose()
+  })
+
   it('keeps a pad mode when a new sound is dropped on the pad, and refuses empty pads', async () => {
     const api = await board()
     await api.setPadMode({ slot: 1, mode: 'loop' })

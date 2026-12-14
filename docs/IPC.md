@@ -55,7 +55,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `preview_clip()`
 - `send_clip()`: plays the clip (the last `grab_clip`) to the cable. Playing a pad or the test tone never replaces the clip, so `send_clip` and `save_clip_to_pad` still use it afterwards.
 - `stop_all()`
-- `save_clip_to_pad({ slot }) -> PadInfo`
+- `save_clip_to_pad({ slot }) -> PadInfo`: over a filled pad only the sound changes; its name, volume, hotkey, mode and `muteMic` stay.
 - `play_pad({ slot })`
 - `import_pad({ slot, path }) -> PadInfo`
 - `pick_sound_file() -> string | null`: opens Windows' file picker for a WAV, MP3, OGG or FLAC file; `null` when it is closed without one. Clicking an empty pad with no clip calls it, then `import_pad`.

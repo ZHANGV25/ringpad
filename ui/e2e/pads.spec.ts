@@ -64,7 +64,7 @@ test.describe('empty pads', () => {
 })
 
 test.describe('saving the clip over a pad', () => {
-  test('replaces the pad’s sound and name', async ({ page }) => {
+  test('replaces the pad’s sound and keeps its name', async ({ page }) => {
     const main = mainWindow(page)
     await openMainWindow(page)
     await main.pads.getByRole('button', { name: 'Add a sound to pad 1' }).click()
@@ -75,8 +75,8 @@ test.describe('saving the clip over a pad', () => {
     await expect(sheet.getByText('Saving over a pad replaces its sound.')).toBeVisible()
     await sheet.getByRole('button', { name: /^1\s*Air horn$/ }).click()
     await expect(sheet).toHaveCount(0)
-    await expect(main.pads.getByRole('button', { name: 'Play Pad 1' })).toBeVisible()
-    expect((await enginePads(page))[0]?.seconds).toBe(5)
+    await expect.poll(async () => (await enginePads(page))[0]?.seconds).toBe(5)
+    await expect(main.pads.getByRole('button', { name: 'Play Air horn' })).toBeVisible()
   })
 })
 
