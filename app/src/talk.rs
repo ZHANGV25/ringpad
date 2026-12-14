@@ -166,7 +166,8 @@ impl TalkController {
     /// Lets go of a held talk key once Windows no longer shows it as down. Its release never gets
     /// here when the PC is locked, or an administrator's window is in front, as the person lets go.
     /// Only a key that Windows did show as down counts: another program can keep one to itself. And
-    /// not one Ringpad presses for the game too: its own release looks like the person's.
+    /// not one Ringpad presses for the game too: its own release looks like the person's. While the
+    /// keyboard is elsewhere neither matters: nobody talks with a key then.
     fn notice_lost_release(&mut self) {
         if !self.talk.key_down() {
             return;
@@ -174,23 +175,30 @@ impl TalkController {
         let Some(key) = self.talk_key.as_deref() else {
             return;
         };
-        if self.output.recently_sent(key) {
+        let up = if self.output.away() {
+            true
+        } else if self.output.recently_sent(key) {
             self.seen_down = false;
-            return;
-        }
-        match self.output.is_down(key) {
-            Some(true) => self.seen_down = true,
-            Some(false) if self.seen_down => {
-                log::info!("the talk key went up unseen");
-                ringpad_windows::hotkeys::forget_key(key);
-                self.talk.talk_key(false);
+            false
+        } else {
+            match self.output.is_down(key) {
+                Some(true) => {
+                    self.seen_down = true;
+                    false
+                }
+                Some(false) => self.seen_down,
+                None => false,
             }
-            _ => {}
+        };
+        if up {
+            log::info!("the talk key went up unseen");
+            ringpad_windows::hotkeys::forget_key(key);
+            self.talk.talk_key(false);
         }
     }
 
     fn sync(&mut self, now: f64, sending: bool, keys_allowed: bool) -> Option<TalkState> {
-        if self.talk.want_keys(now, sending, keys_allowed) {
+        if self.talk.want_keys(now, sending, keys_allowed) && !self.output.away() {
             let held = self.output.hold(&self.game_keys);
             self.set_blocked(held.err().map(|error| error.to_string()));
         } else {
@@ -305,6 +313,8 @@ pub(crate) mod test_support {
         pub(crate) held: Vec<String>,
         /// What the person holds down, as Windows shows it.
         pub(crate) down: Vec<String>,
+        /// The PC is locked.
+        pub(crate) away: bool,
         pub(crate) fail: Option<String>,
     }
 
@@ -347,6 +357,10 @@ pub(crate) mod test_support {
         fn is_down(&self, key: &str) -> Option<bool> {
             let state = self.0.lock().ok()?;
             Some(state.down.iter().any(|down| down == key))
+        }
+
+        fn away(&self) -> bool {
+            self.0.lock().is_ok_and(|state| state.away)
         }
     }
 }
@@ -632,5 +646,60 @@ mod tests {
         assert_eq!(talk.apply_settings(&settings), None, "nothing changed");
         fake.lock().expect("fake").down.clear();
         assert!(!talk.tick(1.1, false).expect("closes").mic_open);
+    }
+
+    /// Ringpad holds the same key for the game, so the state of the key says nothing about the
+    /// person, and the open mic would keep Ringpad holding it.
+    #[test]
+    fn locking_the_pc_ends_push_to_talk_also_when_ringpad_holds_the_same_key() {
+        let mut settings = talks_with_f11(MicModeSetting::PushToTalk);
+        settings.press_talk_keys = PressTalkKeysSetting::ClipsAndMic;
+        settings.game_talk_keys = vec!["f11".to_string()];
+        let (mut talk, fake, _dir) = controller(settings);
+        talk.before_clip(1.0);
+        fake.lock().expect("fake").down = vec!["f11".to_string()];
+        talk.on_talk_key(true).expect("opens");
+        talk.tick(9.0, false);
+        assert_eq!(talk.snapshot().holding, ["f11"], "for the open mic");
+
+        fake.lock().expect("fake").away = true;
+        talk.tick(9.1, false).expect("closes");
+        let locked = talk.snapshot();
+        assert!(!locked.mic_open);
+        assert!(locked.holding.is_empty(), "at once, with no tail");
+        let mut unlocked = fake.lock().expect("fake");
+        (unlocked.away, unlocked.down) = (false, Vec::new());
+        drop(unlocked);
+        assert_eq!(talk.tick(60.0, false), None, "nobody pressed anything");
+        assert!(talk.on_talk_key(true).expect("the next press").mic_open);
+    }
+
+    #[test]
+    fn locking_the_pc_right_after_the_press_ends_push_to_talk() {
+        let (mut talk, fake, _dir) = controller(talks_with_f11(MicModeSetting::PushToTalk));
+        talk.on_talk_key(true).expect("opens");
+        fake.lock().expect("fake").away = true;
+        assert!(!talk.tick(1.0, false).expect("closes").mic_open);
+    }
+
+    /// The mic was switched on to stay on. Only the game's key is let go, and it comes back.
+    #[test]
+    fn locking_the_pc_leaves_a_toggled_mic_on() {
+        let mut settings = talks_with_f11(MicModeSetting::Toggle);
+        settings.press_talk_keys = PressTalkKeysSetting::ClipsAndMic;
+        let (mut talk, fake, _dir) = controller(settings);
+        talk.on_talk_key(true).expect("opens");
+        talk.tick(1.0, false);
+        assert_eq!(talk.snapshot().holding, ["v"]);
+        fake.lock().expect("fake").away = true;
+        for sending in [false, true] {
+            talk.tick(1.1, sending);
+            assert!(talk.snapshot().mic_open);
+            assert!(talk.snapshot().holding.is_empty(), "sending: {sending}");
+        }
+        fake.lock().expect("fake").away = false;
+        talk.tick(1.2, false);
+        assert_eq!(talk.snapshot().holding, ["v"]);
+        assert!(!talk.on_talk_key(true).expect("the next press").mic_open);
     }
 }

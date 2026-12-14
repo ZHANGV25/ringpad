@@ -5,12 +5,19 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use windows::core::PWSTR;
+use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::RemoteDesktop::{
+    WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW, WTS_CURRENT_SESSION,
+    WTS_SESSIONSTATE_LOCK,
+};
+use windows::Win32::System::StationsAndDesktops::{
+    GetThreadDesktop, GetUserObjectInformationW, HDESK, UOI_IO,
+};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
@@ -33,6 +40,8 @@ pub trait Desktop: Send {
     fn send(&self, target: KeyTarget, down: bool) -> bool;
     /// The app in front, when it runs as administrator and Ringpad does not.
     fn guarded_app(&self) -> Option<String>;
+    /// See [`KeyOutput::away`].
+    fn away(&self) -> bool;
 }
 
 /// The signed-in user's desktop.
@@ -44,6 +53,8 @@ pub struct UserDesktop {
 pub struct KeyPresser<D: Desktop = UserDesktop> {
     desktop: D,
     held: HashSet<String>,
+    /// Let go while [`Desktop::away`], where that can get lost, so it is due again on the return.
+    let_go_away: HashSet<String>,
     released: HashMap<String, Instant>,
 }
 
@@ -62,6 +73,7 @@ impl<D: Desktop> KeyPresser<D> {
         Self {
             desktop,
             held: HashSet::new(),
+            let_go_away: HashSet::new(),
             released: HashMap::new(),
         }
     }
@@ -77,7 +89,11 @@ impl<D: Desktop> KeyOutput for KeyPresser<D> {
     fn hold(&mut self, keys: &[String]) -> Result<(), TalkKeyError> {
         for key in keys {
             let target = key_target(key).ok_or_else(|| TalkKeyError::Unknown(key.clone()))?;
+            let still_down = self.let_go_away.remove(key);
             if self.desktop.is_down(target) {
+                if still_down {
+                    self.held.insert(key.clone());
+                }
                 continue;
             }
             // Windows drops this press, yet SendInput reports it as sent.
@@ -98,10 +114,17 @@ impl<D: Desktop> KeyOutput for KeyPresser<D> {
     fn release_all(&mut self) {
         // The release would be dropped too, leaving the key stuck down. The keys stay held, and
         // the next call (Ringpad makes one every tick) tries again.
-        if self.held.is_empty() || self.desktop.guarded_app().is_some() {
+        let nothing_due = self.held.is_empty() && self.let_go_away.is_empty();
+        if nothing_due || self.desktop.guarded_app().is_some() {
             return;
         }
-        let keys = self.held.drain().collect::<Vec<_>>();
+        let mut keys = std::mem::take(&mut self.held);
+        if self.desktop.away() {
+            // Once and not on every tick: input keeps the screen from turning off.
+            self.let_go_away.extend(keys.iter().cloned());
+        } else {
+            keys.extend(self.let_go_away.drain());
+        }
         for key in keys {
             if let Some(target) = key_target(&key) {
                 let _ = self.desktop.send(target, false);
@@ -126,6 +149,10 @@ impl<D: Desktop> KeyOutput for KeyPresser<D> {
 
     fn is_down(&self, key: &str) -> Option<bool> {
         key_target(key).map(|target| self.desktop.is_down(target))
+    }
+
+    fn away(&self) -> bool {
+        self.desktop.away()
     }
 }
 
@@ -208,6 +235,54 @@ impl Desktop for UserDesktop {
         }
         Some(foreground_exe().unwrap_or_else(|| "The app in front".to_string()))
     }
+
+    fn away(&self) -> bool {
+        let own = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+        own.is_ok_and(|own| !has_the_keyboard(own)) || session_is_locked()
+    }
+}
+
+/// Whether a desktop is the one that gets what is typed. Windows has others for the lock screen, a
+/// password prompt and the screen saver. Yes when Windows does not say.
+fn has_the_keyboard(desktop: HDESK) -> bool {
+    let mut answer = BOOL(1);
+    let asked = unsafe {
+        GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_IO,
+            Some(std::ptr::from_mut(&mut answer).cast()),
+            size_of::<BOOL>() as u32,
+            None,
+        )
+    };
+    asked.is_err() || answer.as_bool()
+}
+
+/// Whether the PC is locked. The picture before the password prompt can be on the person's own
+/// desktop, so the desktop alone does not tell. No when Windows does not say.
+fn session_is_locked() -> bool {
+    let (mut buffer, mut bytes) = (PWSTR::null(), 0_u32);
+    let asked = unsafe {
+        WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buffer,
+            &mut bytes,
+        )
+    };
+    if asked.is_err() || buffer.is_null() {
+        return false;
+    }
+    let complete = bytes as usize >= size_of::<WTSINFOEXW>();
+    let locked = complete && says_locked(unsafe { &*buffer.0.cast::<WTSINFOEXW>() });
+    unsafe { WTSFreeMemory(buffer.0.cast()) };
+    locked
+}
+
+fn says_locked(info: &WTSINFOEXW) -> bool {
+    info.Level == 1
+        && unsafe { info.Data.WTSInfoExLevel1.SessionFlags } == WTS_SESSIONSTATE_LOCK as i32
 }
 
 fn target_down(target: KeyTarget) -> bool {
@@ -329,6 +404,7 @@ mod tests {
         sent: Vec<bool>,
         refuses: bool,
         guarded_app: Option<String>,
+        away: bool,
     }
 
     struct FakeDesktop(Arc<Mutex<Fake>>);
@@ -345,7 +421,7 @@ mod tests {
             }
             fake.sent.push(down);
             // As Windows does: the press is dropped and still reported as sent.
-            if fake.guarded_app.is_some() {
+            if fake.guarded_app.is_some() || fake.away {
                 return true;
             }
             fake.down.retain(|held| *held != target);
@@ -357,6 +433,10 @@ mod tests {
 
         fn guarded_app(&self) -> Option<String> {
             self.0.lock().expect("fake").guarded_app.clone()
+        }
+
+        fn away(&self) -> bool {
+            self.0.lock().expect("fake").away
         }
     }
 
@@ -428,5 +508,74 @@ mod tests {
         keys.release_all();
         assert!(keys.holding().is_empty());
         assert!(fake.lock().expect("fake").down.is_empty());
+    }
+
+    #[test]
+    fn a_key_let_go_while_the_pc_is_locked_is_let_go_again_on_the_return() {
+        let (mut keys, fake) = presser();
+        keys.hold(&v()).expect("hold");
+        fake.lock().expect("fake").away = true;
+        for _ in 0..3 {
+            keys.release_all();
+            assert!(keys.holding().is_empty());
+        }
+        // Once: one on every tick would keep the screen from turning off.
+        assert_eq!(fake.lock().expect("fake").sent, [true, false]);
+
+        fake.lock().expect("fake").away = false;
+        keys.release_all();
+        keys.release_all();
+        assert_eq!(fake.lock().expect("fake").sent, [true, false, false]);
+        assert!(fake.lock().expect("fake").down.is_empty());
+    }
+
+    /// The release while locked was lost, and a sound still plays on the return.
+    #[test]
+    fn a_key_still_down_on_the_return_is_held_on_and_let_go_at_the_end() {
+        let (mut keys, fake) = presser();
+        keys.hold(&v()).expect("hold");
+        fake.lock().expect("fake").away = true;
+        keys.release_all();
+        fake.lock().expect("fake").away = false;
+        keys.hold(&v()).expect("hold again");
+        assert_eq!(keys.holding(), v());
+        keys.release_all();
+        assert!(fake.lock().expect("fake").down.is_empty());
+    }
+
+    /// Asks Windows itself. The second desktop is made for this and never shown.
+    #[test]
+    fn only_the_desktop_in_use_has_the_keyboard() {
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::System::StationsAndDesktops::{
+            CloseDesktop, CreateDesktopW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS,
+            DESKTOP_CREATEWINDOW, DESKTOP_READOBJECTS,
+        };
+        let access = DESKTOP_READOBJECTS.0 | DESKTOP_CREATEWINDOW.0;
+        let flags = DESKTOP_CONTROL_FLAGS(0);
+        let name = w!("ringpad-test");
+        let hidden = unsafe { CreateDesktopW(name, PCWSTR::null(), None, flags, access, None) };
+        let hidden = hidden.expect("a desktop");
+        let on_hidden = has_the_keyboard(hidden);
+        let _ = unsafe { CloseDesktop(hidden) };
+        assert!(!on_hidden);
+        // Not to be opened while the PC is locked.
+        if let Ok(shown) = unsafe { OpenInputDesktop(flags, false, DESKTOP_READOBJECTS) } {
+            let on_shown = has_the_keyboard(shown);
+            let _ = unsafe { CloseDesktop(shown) };
+            assert!(on_shown);
+        }
+    }
+
+    #[test]
+    fn only_a_locked_session_says_so() {
+        for (level, flags, locked) in [(1, 0, true), (1, 1, false), (1, -1, false), (0, 0, false)] {
+            let mut info = WTSINFOEXW {
+                Level: level,
+                ..WTSINFOEXW::default()
+            };
+            info.Data.WTSInfoExLevel1.SessionFlags = flags;
+            assert_eq!(says_locked(&info), locked, "level {level}, flags {flags}");
+        }
     }
 }
