@@ -121,8 +121,11 @@ pub fn change_settings(
         state.newest.note(value, order);
     }
     apply_live_settings(state, &previous, &next);
-    let talk = state.talk.lock().map_err(lock_error)?.apply_settings(&next);
-    report(&next, talk);
+    {
+        let mut talk = state.talk.lock().map_err(lock_error)?;
+        let changed = talk.apply_settings(&next);
+        report(&next, changed);
+    }
     apply_autostart(&previous, &next)?;
     Ok(Changed {
         previous,

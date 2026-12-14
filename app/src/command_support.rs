@@ -41,9 +41,9 @@ pub fn emit_playback(app: &AppHandle, state: &AppState) {
     }
 }
 
-/// Emits talk state and syncs the engine mic gate.
-pub fn emit_talk(app: &AppHandle, state: &AppState, talk: TalkState) {
-    state.runtime.set_mic_open(talk.mic_open);
+/// Tells the window about the talk state. Call it while the talk controller is still locked, so the
+/// last state sent is the newest one. The mic itself does not wait for this.
+pub fn emit_talk(app: &AppHandle, talk: TalkState) {
     emit(app, "talk", talk);
 }
 

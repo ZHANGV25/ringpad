@@ -59,13 +59,10 @@ fn pump_loop(app: AppHandle) {
             last_playback = Some(playback);
             let _ = app.emit("playback", playback);
         }
-        let talk = state
-            .talk
-            .lock()
-            .ok()
-            .and_then(|mut talk| talk.tick(crate::commands::now_seconds(), playback.sending));
-        if let Some(talk) = talk {
-            emit_talk(&app, state.inner(), talk);
+        if let Ok(mut talk) = state.talk.lock() {
+            if let Some(talk) = talk.tick(crate::commands::now_seconds(), playback.sending) {
+                emit_talk(&app, talk);
+            }
         }
         if Instant::now() >= next_live {
             next_live = Instant::now() + Duration::from_millis(100);

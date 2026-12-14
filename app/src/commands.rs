@@ -132,7 +132,7 @@ pub async fn update_settings(
 ) -> Result<settings::Settings, String> {
     let report = |settings: &settings::Settings, talk| {
         if let Some(talk) = talk {
-            emit_talk(&app, state.inner(), talk);
+            emit_talk(&app, talk);
         }
         emit(&app, "settings", settings.clone());
     };
@@ -206,8 +206,11 @@ pub async fn stop_all(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         actions::stop_all(&mut session).map_err(string_error)?;
         let _ = session.arm.consume(now_seconds());
     }
-    if let Some(talk) = state.talk.lock().map_err(lock_error)?.stop() {
-        emit_talk(&app, state.inner(), talk);
+    {
+        let mut talk = state.talk.lock().map_err(lock_error)?;
+        if let Some(talk) = talk.stop() {
+            emit_talk(&app, talk);
+        }
     }
     emit_playback(&app, &state);
     Ok(())
@@ -458,13 +461,11 @@ pub async fn play_test_tone(app: AppHandle, state: State<'_, AppState>) -> Resul
 /// Tests game talk-key pressing for two seconds.
 #[tauri::command]
 pub async fn test_talk_keys(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let talk = state
-        .talk
-        .lock()
-        .map_err(lock_error)?
-        .start_test(now_seconds())?;
-    if let Some(talk) = talk {
-        emit_talk(&app, state.inner(), talk);
+    {
+        let mut talk = state.talk.lock().map_err(lock_error)?;
+        if let Some(talk) = talk.start_test(now_seconds())? {
+            emit_talk(&app, talk);
+        }
     }
     let release_app = app.clone();
     std::thread::Builder::new()
@@ -472,13 +473,11 @@ pub async fn test_talk_keys(app: AppHandle, state: State<'_, AppState>) -> Resul
         .spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(2));
             let state = release_app.state::<AppState>();
-            let talk = state
-                .talk
-                .lock()
-                .ok()
-                .and_then(|mut talk| talk.finish_test());
-            if let Some(talk) = talk {
-                emit_talk(&release_app, state.inner(), talk);
+            let Ok(mut talk) = state.talk.lock() else {
+                return;
+            };
+            if let Some(talk) = talk.finish_test() {
+                emit_talk(&release_app, talk);
             }
         })
         .map_err(string_error)?;

@@ -2,6 +2,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ringpad_core::talk::{Talk, TalkConfig};
@@ -22,12 +24,21 @@ pub struct TalkController {
     blocked: Option<String>,
     last_sent: TalkState,
     test_until: Option<f64>,
+    /// The mic switch every engine shares. Moved in here and nowhere else, while whoever changed
+    /// the talk state still has the controller to itself, so it always ends where the state did.
+    mic_gate: Arc<AtomicBool>,
 }
 
 impl TalkController {
-    /// Creates a talk controller from settings and a key output implementation.
+    /// Creates a talk controller from settings and a key output implementation. `mic_gate` is the
+    /// mic switch it moves from now on.
     #[must_use]
-    pub fn new(settings: Settings, output: Box<dyn KeyOutput>, data_dir: PathBuf) -> Self {
+    pub fn new(
+        settings: Settings,
+        output: Box<dyn KeyOutput>,
+        data_dir: PathBuf,
+        mic_gate: Arc<AtomicBool>,
+    ) -> Self {
         let talk = Talk::new(config_from_settings(&settings));
         let mut controller = Self {
             talk,
@@ -42,8 +53,9 @@ impl TalkController {
                 blocked: None,
             },
             test_until: None,
+            mic_gate,
         };
-        controller.last_sent = controller.snapshot();
+        let _ = controller.changed();
         controller
     }
 
@@ -120,12 +132,6 @@ impl TalkController {
         self.output.recently_sent(key)
     }
 
-    /// Returns the current mic gate value.
-    #[must_use]
-    pub fn mic_open(&self) -> bool {
-        self.talk.mic_open()
-    }
-
     /// Returns the current UI state.
     #[must_use]
     pub fn snapshot(&self) -> TalkState {
@@ -176,8 +182,11 @@ impl TalkController {
             .is_some_and(|exe| exe.eq_ignore_ascii_case(only_app))
     }
 
+    /// Moves the mic switch to where the talk state is now. Returns the state when the window has
+    /// not been told of it yet.
     fn changed(&mut self) -> Option<TalkState> {
         let state = self.snapshot();
+        self.mic_gate.store(state.mic_open, Ordering::Release);
         if state == self.last_sent {
             None
         } else {
@@ -336,6 +345,7 @@ mod tests {
                 settings,
                 Box::new(FakeOutput(Arc::clone(&fake))),
                 dir.path().to_path_buf(),
+                Arc::new(AtomicBool::new(true)),
             ),
             fake,
             dir,
@@ -388,11 +398,11 @@ mod tests {
         let mut settings = settings();
         settings.mic_mode = MicModeSetting::PushToTalk;
         let (mut talk, _fake, _dir) = controller(settings);
-        assert!(!talk.mic_open());
+        assert!(!talk.snapshot().mic_open);
         talk.on_talk_key(true);
-        assert!(talk.mic_open());
+        assert!(talk.snapshot().mic_open);
         talk.on_talk_key(false);
-        assert!(!talk.mic_open());
+        assert!(!talk.snapshot().mic_open);
     }
 
     #[test]

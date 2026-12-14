@@ -20,18 +20,14 @@ use crate::runtime::AppState;
 struct Begun {
     asked: AskedPlay,
     wait: Duration,
-    talk: Option<TalkState>,
 }
 
 /// Plays `sound`, after the talk key when that is on. With audio stopped it does nothing: the
 /// status says why it is quiet.
 pub fn play(app: &AppHandle, state: &AppState, sound: Sound) -> Result<(), String> {
-    let Some(Begun { asked, wait, talk }) = begin(state, sound)? else {
+    let Some(Begun { asked, wait }) = begin(state, sound, |talk| emit_talk(app, talk))? else {
         return Ok(());
     };
-    if let Some(talk) = talk {
-        emit_talk(app, state, talk);
-    }
     if wait.is_zero() {
         start(&state.runtime.session, asked)?;
         emit_playback(app, state);
@@ -52,8 +48,13 @@ pub fn play(app: &AppHandle, state: &AppState, sound: Sound) -> Result<(), Strin
         .map_err(string_error)
 }
 
-/// Notes the play, then presses the talk key. `None` when there is nothing to play it.
-fn begin(state: &AppState, sound: Sound) -> Result<Option<Begun>, String> {
+/// Notes the play, then presses the talk key and has `tell` pass that on. `None` when there is
+/// nothing to play it.
+fn begin(
+    state: &AppState,
+    sound: Sound,
+    tell: impl FnOnce(TalkState),
+) -> Result<Option<Begun>, String> {
     let asked = {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
         let empty = match sound {
@@ -68,12 +69,12 @@ fn begin(state: &AppState, sound: Sound) -> Result<Option<Begun>, String> {
     let Some(asked) = asked else {
         return Ok(None);
     };
-    let (wait, talk) = state
-        .talk
-        .lock()
-        .map_err(lock_error)?
-        .before_clip(now_seconds());
-    Ok(Some(Begun { asked, wait, talk }))
+    let mut talk = state.talk.lock().map_err(lock_error)?;
+    let (wait, changed) = talk.before_clip(now_seconds());
+    if let Some(changed) = changed {
+        tell(changed);
+    }
+    Ok(Some(Begun { asked, wait }))
 }
 
 fn start(session: &Mutex<Session>, asked: AskedPlay) -> Result<(), String> {
@@ -101,6 +102,7 @@ mod tests {
     use crate::talk::TalkController;
     use ringpad_core::clip::clip_from_vec;
     use ringpad_core::engine::Engine;
+    use std::sync::Arc;
 
     /// Pad 1 has a sound and Ringpad presses the game's talk key, on a key output that presses
     /// nothing. `None` for the engine means audio is stopped.
@@ -111,7 +113,8 @@ mod tests {
             ..Settings::default()
         };
         let keys = Box::new(FakeOutput::default());
-        *state.talk.lock().expect("talk") = TalkController::new(settings, keys, dir.to_path_buf());
+        *state.talk.lock().expect("talk") =
+            TalkController::new(settings, keys, dir.to_path_buf(), Arc::default());
         let engine = audio.then(|| {
             let (engine, handle) = new_engine();
             state.runtime.replace_session(handle, &state.paths);
@@ -139,7 +142,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, engine) = pressing(dir.path(), true);
         let mut engine = engine.expect("audio runs");
-        let begun = begin(&state, Sound::Pad(1)).expect("begin").expect("plays");
+        // Told in turn: nobody else can change the talk state in between.
+        let tell = |_| assert!(state.talk.try_lock().is_err());
+        let begun = begin(&state, Sound::Pad(1), tell)
+            .expect("begin")
+            .expect("plays");
         assert_eq!(begun.wait, Duration::from_millis(100));
         assert!(holding(&state));
         start(&state.runtime.session, begun.asked).expect("start");
@@ -152,15 +159,17 @@ mod tests {
     fn with_audio_stopped_a_press_does_not_touch_the_talk_key() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, _) = pressing(dir.path(), false);
-        assert!(begin(&state, Sound::Pad(1)).expect("no error").is_none());
+        assert!(begin(&state, Sound::Pad(1), |_| ())
+            .expect("no error")
+            .is_none());
         assert!(!holding(&state));
         // What is empty still says so.
         assert_eq!(
-            begin(&state, Sound::Pad(2)).err().as_deref(),
+            begin(&state, Sound::Pad(2), |_| ()).err().as_deref(),
             Some("Pad 2 is empty")
         );
         assert_eq!(
-            begin(&state, Sound::Clip).err().as_deref(),
+            begin(&state, Sound::Clip, |_| ()).err().as_deref(),
             Some("No clip yet")
         );
     }
@@ -169,7 +178,9 @@ mod tests {
     fn a_restart_of_the_audio_cancels_a_play_that_waits() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, _engine) = pressing(dir.path(), true);
-        let begun = begin(&state, Sound::Pad(1)).expect("begin").expect("plays");
+        let begun = begin(&state, Sound::Pad(1), |_| ())
+            .expect("begin")
+            .expect("plays");
         let (mut engine, handle) = new_engine();
         state.runtime.replace_session(handle, &state.paths);
         start(&state.runtime.session, begun.asked).expect("no error");

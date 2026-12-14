@@ -97,7 +97,7 @@ fn hotkey_loop(app: AppHandle, rx: mpsc::Receiver<ringpad_windows::HotkeyEvent>)
             match state.talk.lock() {
                 Ok(mut talk) => {
                     if let Some(talk) = talk.on_talk_key(event.down) {
-                        emit_talk(&app, state.inner(), talk);
+                        emit_talk(&app, talk);
                     }
                 }
                 Err(error) => commands::emit_error(&app, error.to_string()),
@@ -183,7 +183,7 @@ fn handle_stop(app: &AppHandle, state: &AppState) -> Result<(), String> {
     drop(session);
     if let Ok(mut talk) = state.talk.lock() {
         if let Some(talk) = talk.stop() {
-            emit_talk(app, state, talk);
+            emit_talk(app, talk);
         }
     }
     Ok(())

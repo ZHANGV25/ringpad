@@ -74,7 +74,7 @@ pub(crate) mod fake {
     use ringpad_core::engine::Engine;
     use ringpad_windows::{DeviceDirection, VirtualCable};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, PoisonError};
 
     type OnStart = Arc<dyn Fn(&ServiceConfig, &mut Engine) + Send + Sync>;
 
@@ -194,7 +194,9 @@ pub(crate) mod fake {
 
     impl Drop for Running {
         fn drop(&mut self) {
-            self.0.engine.lock().expect("engine").take();
+            // A test that failed while it held the engine must still end as one failure.
+            let engine = self.0.engine.lock();
+            engine.unwrap_or_else(PoisonError::into_inner).take();
         }
     }
 }

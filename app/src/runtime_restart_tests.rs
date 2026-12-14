@@ -65,13 +65,13 @@ fn a_muted_mic_is_silent_from_the_first_sample_of_a_restart() {
 
 #[test]
 fn a_mic_muted_while_the_devices_open_is_silent_at_once() {
-    let mute = |runtime: &AppRuntime| runtime.set_mic_open(false);
+    let mute = |runtime: &AppRuntime| runtime.mic_open.store(false, Ordering::Release);
     assert_eq!(heard_during_a_start(Settings::default(), mute), 0.0);
 }
 
 #[test]
 fn an_open_mic_is_heard_through_a_restart() {
-    let open = |runtime: &AppRuntime| runtime.set_mic_open(true);
+    let open = |runtime: &AppRuntime| runtime.mic_open.store(true, Ordering::Release);
     assert_eq!(heard_during_a_start(Settings::default(), |_| ()), MIC);
     assert_eq!(heard_during_a_start(push_to_talk(), open), MIC);
 }
@@ -89,10 +89,10 @@ fn the_mic_switch_works_on_the_engine_that_runs_now() {
     let mut engine = started[1].engine.lock().expect("engine");
     let engine = engine.as_mut().expect("runs");
     assert_eq!(loudest(engine), MIC);
-    state.runtime.set_mic_open(false);
+    state.runtime.mic_open.store(false, Ordering::Release);
     loudest(engine);
     assert_eq!(loudest(engine), 0.0);
-    state.runtime.set_mic_open(true);
+    state.runtime.mic_open.store(true, Ordering::Release);
     assert_eq!(loudest(engine), MIC);
 }
 
@@ -341,4 +341,39 @@ fn a_refresh_starts_audio_that_ended_by_itself() {
         "{status:?}"
     );
     the_one_that_runs(&state, &audio);
+}
+
+/// The timer and the talk key each change the talk state on a thread of their own and tell the
+/// window about it afterwards. Whoever tells it last must not decide about the mic.
+#[test]
+fn the_mic_follows_the_talk_key_and_not_the_last_message_about_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let audio = FakeAudio::new();
+    let state = state_on(dir.path(), push_to_talk(), &audio);
+    let key = |down| {
+        let mut talk = state.talk.lock().expect("talk");
+        talk.on_talk_key(down).expect("changed")
+    };
+    let heard = || {
+        let runs = audio.started().pop().expect("started");
+        let mut engine = runs.engine.lock().expect("engine");
+        let engine = engine.as_mut().expect("runs");
+        loudest(engine);
+        loudest(engine)
+    };
+    for (last, level) in [(false, 0.0), (true, MIC)] {
+        start(&state);
+        key(!last);
+        assert_eq!(heard(), MIC - level, "before the last change");
+        key(last);
+        assert_eq!(heard(), level, "after it");
+        start(&state);
+        assert_eq!(heard(), level, "after a restart");
+        if last {
+            key(false);
+        } else {
+            // The second round starts from a held key.
+            key(true);
+        }
+    }
 }

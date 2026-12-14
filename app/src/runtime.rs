@@ -71,7 +71,7 @@ pub struct AppRuntime {
     label: Mutex<String>,
     /// The app the running service waits for, while it records nothing.
     waiting_for: Mutex<Option<String>>,
-    /// The person's mic switch. Every engine shares it, so it holds across restarts.
+    /// The person's mic switch, for every engine to start with. Only the talk controller moves it.
     mic_open: Arc<AtomicBool>,
 }
 
@@ -87,12 +87,13 @@ impl AppState {
         pads_store: PadsStore,
         backend: Box<dyn AudioBackend>,
     ) -> Self {
+        let mic_open = Arc::new(AtomicBool::new(true));
         let talk = crate::talk::TalkController::new(
             settings.clone(),
             Box::new(ringpad_windows::KeyPresser::new()),
             paths.data_dir.clone(),
+            Arc::clone(&mic_open),
         );
-        let mic_open = Arc::new(AtomicBool::new(talk.mic_open()));
         let mut config = EngineConfig::new(48_000, 48_000, None, 48_000);
         config.mic_open = Arc::clone(&mic_open);
         let (_, handle) = Engine::new(config);
@@ -172,11 +173,6 @@ impl AppRuntime {
                 watcher.stop();
             }
         }
-    }
-
-    /// Sets the mic switch, for the engine that runs and for every one after it.
-    pub fn set_mic_open(&self, open: bool) {
-        self.mic_open.store(open, Ordering::Release);
     }
 
     /// Starts or restarts the audio with the settings as they are when its turn comes. `None` when
