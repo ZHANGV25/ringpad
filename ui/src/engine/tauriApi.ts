@@ -4,6 +4,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import type { DragDropEvent } from '@tauri-apps/api/webview'
 import type { EngineApi, FileDropEvent, Unsubscribe } from './api'
 import { normalizeAsyncUnlisten } from './api'
+import { inOrder } from './inOrder'
 import type {
   AudioApp,
   CableInstall,
@@ -44,12 +45,24 @@ function dragEvent(eventPayload: DragDropEvent): FileDropEvent {
   }
 }
 
+/** The one setting a patch from a slider sets, or null for any other patch. Only sliders send a lone number. */
+function sliderSetting(patch: SettingsPatch): string | null {
+  const [entry, ...others] = Object.entries(patch)
+  return entry && others.length === 0 && typeof entry[1] === 'number' ? entry[0] : null
+}
+
 export const tauriApi: EngineApi = {
   getSnapshot: () => command<Snapshot>('get_snapshot'),
   listDevices: () => command<DeviceInfo[]>('list_devices'),
   listAudioApps: () => command<AudioApp[]>('list_audio_apps'),
   micUsers: () => command<MicUser[]>('mic_users'),
-  updateSettings: (args: { patch: SettingsPatch }) => command<Settings>('update_settings', args),
+  updateSettings: inOrder(
+    (args: { patch: SettingsPatch }) => command<Settings>('update_settings', args),
+    (waiting, next) => {
+      const setting = sliderSetting(next.patch)
+      return setting !== null && setting === sliderSetting(waiting.patch)
+    },
+  ),
   grabClip: () => command<ClipInfo>('grab_clip'),
   previewClip: () => command<void>('preview_clip'),
   sendClip: () => command<void>('send_clip'),
@@ -59,7 +72,10 @@ export const tauriApi: EngineApi = {
   importPad: (args: { slot: number; path: string }) => command<PadInfo>('import_pad', args),
   pickSoundFile: () => command<string | null>('pick_sound_file'),
   renamePad: (args: { slot: number; name: string }) => command<PadInfo>('rename_pad', args),
-  setPadVolume: (args: { slot: number; volume: number }) => command<PadInfo>('set_pad_volume', args),
+  setPadVolume: inOrder(
+    (args: { slot: number; volume: number }) => command<PadInfo>('set_pad_volume', args),
+    (waiting, next) => waiting.slot === next.slot,
+  ),
   setPadHotkey: (args: { slot: number; hotkey: string | null }) => command<PadInfo>('set_pad_hotkey', args),
   setPadMode: (args: { slot: number; mode: PlayMode }) => command<PadInfo>('set_pad_mode', args),
   setPadMuteMic: (args: { slot: number; muteMic: boolean }) => command<PadInfo>('set_pad_mute_mic', args),

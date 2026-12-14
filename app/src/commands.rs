@@ -143,8 +143,7 @@ pub async fn update_settings(
     }
     apply_autostart(&previous, &next)?;
     if needs_audio_restart(&previous, &next) {
-        let pads = state.pads_store.lock().map_err(lock_error)?.clone();
-        let status = state.runtime.start_audio(&next, &state.paths, &pads);
+        let status = state.runtime.start_audio(&next, &state.paths);
         set_status(&app, &state, status);
     }
     emit(&app, "settings", next.clone());

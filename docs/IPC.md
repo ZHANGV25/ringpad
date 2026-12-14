@@ -63,6 +63,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `set_pad_volume({ slot, volume }) -> PadInfo`: also changes the pad while it sounds, in every play mode. The new level is reached within 8 ms, as a ramp and not a jump, so a dragged slider does not click.
 - `set_pad_hotkey({ slot, hotkey }) -> PadInfo`
 - `set_pad_mode({ slot, mode }) -> PadInfo`: `mode` is `restart`, `overlap`, `stop` or `loop`. Stops the pad if it is playing, so a running loop is not left without a press to stop it.
+- `set_pad_volume` and `update_settings` calls must not overlap: commands run side by side, so a later one can finish first. The UI sends each kind one at a time and, for a slider, skips to its newest value (`ui/src/engine/inOrder.ts`).
 - `set_pad_mute_mic({ slot, muteMic }) -> PadInfo`: also takes effect for the pad while it sounds.
 - `clear_pad({ slot })`
 - `begin_key_capture()`

@@ -153,14 +153,9 @@ impl AppRuntime {
     }
 
     /// Starts or restarts the audio service from settings.
-    pub fn start_audio(
-        &self,
-        settings: &Settings,
-        paths: &AppPaths,
-        pads: &PadsStore,
-    ) -> EngineStatus {
+    pub fn start_audio(&self, settings: &Settings, paths: &AppPaths) -> EngineStatus {
         match ringpad_windows::devices::list_devices() {
-            Ok(devices) => self.start_planned(settings, paths, pads, &devices),
+            Ok(devices) => self.start_planned(settings, paths, &devices),
             Err(error) => {
                 self.stop_audio();
                 stopped(error.to_string())
@@ -174,7 +169,6 @@ impl AppRuntime {
         &self,
         settings: &Settings,
         paths: &AppPaths,
-        pads: &PadsStore,
         devices: &[DeviceInfo],
     ) -> Option<EngineStatus> {
         let key = plan_audio(settings, devices).ok().map(|plan| plan.key);
@@ -184,30 +178,25 @@ impl AppRuntime {
         if unchanged {
             return None;
         }
-        Some(self.start_planned(settings, paths, pads, devices))
+        Some(self.start_planned(settings, paths, devices))
     }
 
     /// Restarts retryable audio sources if one is pending. While Ringpad waits for an app
     /// that is still closed, the running service is left alone, so the mic never drops out.
-    pub fn retry_audio(&self, paths: &AppPaths, pads: &PadsStore) -> Option<EngineStatus> {
+    pub fn retry_audio(&self, paths: &AppPaths) -> Option<EngineStatus> {
         let settings = self.retry.lock().ok().and_then(|retry| retry.clone())?;
         if let SourceSetting::App { exe, .. } = &settings.source {
             if self.is_waiting() && !ringpad_windows::sessions::app_running(exe) {
                 return None;
             }
         }
-        Some(self.start_audio(&settings, paths, pads))
+        Some(self.start_audio(&settings, paths))
     }
 
     /// Restarts audio once the app being recorded has closed. A recording bound to a closed
     /// process stays silent even after the app opens again; the restart waits for it instead
     /// (the mic keeps working) and records the new process once it runs.
-    pub fn rebind_closed_app(
-        &self,
-        settings: &Settings,
-        paths: &AppPaths,
-        pads: &PadsStore,
-    ) -> Option<EngineStatus> {
+    pub fn rebind_closed_app(&self, settings: &Settings, paths: &AppPaths) -> Option<EngineStatus> {
         let SourceSetting::App { exe, .. } = &settings.source else {
             return None;
         };
@@ -219,7 +208,7 @@ impl AppRuntime {
             return None;
         }
         log::info!("{exe} closed, so audio restarts to find it again");
-        Some(self.start_audio(settings, paths, pads))
+        Some(self.start_audio(settings, paths))
     }
 
     /// Returns the running service's status, or `None` when no service was started.
@@ -246,7 +235,6 @@ impl AppRuntime {
         &self,
         settings: &Settings,
         paths: &AppPaths,
-        pads: &PadsStore,
         devices: &[DeviceInfo],
     ) -> EngineStatus {
         self.stop_audio();
@@ -256,7 +244,7 @@ impl AppRuntime {
         };
         match AudioService::start(plan.config.clone()) {
             Ok((service, handle)) => {
-                self.adopt(service, handle, &plan, None, settings, paths, pads);
+                self.adopt(service, handle, &plan, None, settings, paths);
                 self.clear_retry();
                 EngineStatus::Running {
                     source_label: plan.label,
@@ -272,15 +260,7 @@ impl AppRuntime {
                 match AudioService::start(idle) {
                     Ok((service, handle)) => {
                         let label = plan.label.clone();
-                        self.adopt(
-                            service,
-                            handle,
-                            &plan,
-                            Some(label.clone()),
-                            settings,
-                            paths,
-                            pads,
-                        );
+                        self.adopt(service, handle, &plan, Some(label.clone()), settings, paths);
                         EngineStatus::Waiting {
                             source_label: label,
                         }
@@ -293,7 +273,6 @@ impl AppRuntime {
     }
 
     /// Takes over a freshly started service and its engine handle.
-    #[allow(clippy::too_many_arguments)]
     fn adopt(
         &self,
         service: AudioService,
@@ -302,9 +281,8 @@ impl AppRuntime {
         waiting_for: Option<String>,
         settings: &Settings,
         paths: &AppPaths,
-        pads: &PadsStore,
     ) {
-        self.replace_session(handle, settings, paths, pads);
+        self.replace_session(handle, settings, paths);
         if let Ok(mut audio) = self.audio.lock() {
             *audio = Some(service);
         }
@@ -344,16 +322,12 @@ impl AppRuntime {
         }
     }
 
-    fn replace_session(
-        &self,
-        handle: EngineHandle,
-        settings: &Settings,
-        paths: &AppPaths,
-        pads_store: &PadsStore,
-    ) {
+    fn replace_session(&self, handle: EngineHandle, settings: &Settings, paths: &AppPaths) {
         let Ok(mut session) = self.session.lock() else {
             return;
         };
+        // The pads move over as they are now: opening devices takes a while, and a volume or name
+        // set meanwhile must not be undone.
         let pads = std::mem::take(&mut session.pads);
         // Keep the current clip across a restart, so Send still works after a device change.
         let clip = session.handle.current_send_clip();
@@ -366,7 +340,6 @@ impl AppRuntime {
         session.even_loudness = settings.even_loudness;
         session.clips_dir = Some(paths.clips_dir.clone());
         session.slots_dir = Some(paths.slots_dir.clone());
-        pads_store.apply_to_bank(&mut session.pads);
         session.handle.set_send_volume(settings.send_volume);
         session.handle.set_monitor_volume(settings.monitor_volume);
         session.handle.set_ducking(settings.ducking);
@@ -527,6 +500,46 @@ mod tests {
         plan_audio(settings, devices)
             .map(|plan| plan.key)
             .unwrap_or_default()
+    }
+
+    /// App state in a folder of its own: no audio, no device and no key is touched.
+    fn state_in(dir: &std::path::Path) -> AppState {
+        let paths = AppPaths {
+            data_dir: dir.to_path_buf(),
+            clips_dir: dir.join("clips"),
+            slots_dir: dir.join("slots"),
+            settings_json: dir.join("settings.json"),
+            pads_json: dir.join("pads.json"),
+        };
+        AppState::new(paths, Settings::default(), PadsStore::default())
+    }
+
+    #[test]
+    fn a_volume_set_while_audio_restarts_is_not_undone_by_the_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = state_in(dir.path());
+        let set_volume = |volume| {
+            let mut session = state.runtime.session.lock().expect("session");
+            ringpad_core::actions::set_pad_volume(&mut session, 1, volume).expect("volume");
+            crate::command_support::save_pad_metadata(&state, &session.pads).expect("save");
+        };
+        let sound = ringpad_core::clip::clip_from_vec(vec![0.1; 8]);
+        let store = |session: &mut Session| session.pads.store(1, sound, "Pad 1");
+        store(&mut state.runtime.session.lock().expect("session")).expect("store");
+        set_volume(0.9);
+
+        // The restart has its new engine when the slider moves once more.
+        let (_, handle) = Engine::new(EngineConfig::new(48_000, 48_000, None, 48_000));
+        set_volume(0.2);
+        state
+            .runtime
+            .replace_session(handle, &Settings::default(), &state.paths);
+
+        // Any later save writes what the session holds.
+        let session = state.runtime.session.lock().expect("session");
+        crate::command_support::save_pad_metadata(&state, &session.pads).expect("save");
+        let saved = PadsStore::load(&state.paths.pads_json).expect("load");
+        assert_eq!(saved.get(1).expect("slot").volume, 0.2);
     }
 
     #[test]

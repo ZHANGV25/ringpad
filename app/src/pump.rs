@@ -97,23 +97,14 @@ fn pump_loop(app: AppHandle) {
 }
 
 fn status_tick(state: &AppState) -> EngineStatus {
-    let pads = match state.pads_store.lock() {
-        Ok(pads) => pads.clone(),
-        Err(error) => {
-            return EngineStatus::Stopped {
-                reason: error.to_string(),
-            }
-        }
-    };
-    if let Some(status) = state.runtime.retry_audio(&state.paths, &pads) {
+    if let Some(status) = state.runtime.retry_audio(&state.paths) {
         return status;
     }
     let settings = state.settings.lock().map(|settings| settings.clone());
-    if let Some(status) = settings.ok().and_then(|settings| {
-        state
-            .runtime
-            .rebind_closed_app(&settings, &state.paths, &pads)
-    }) {
+    if let Some(status) = settings
+        .ok()
+        .and_then(|settings| state.runtime.rebind_closed_app(&settings, &state.paths))
+    {
         return status;
     }
     // With no service running, the status from the last start (say "No virtual cable

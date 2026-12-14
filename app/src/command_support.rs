@@ -195,13 +195,9 @@ pub fn on_devices_changed(
         Ok(settings) => settings.clone(),
         Err(error) => return log::warn!("device change ignored: {error}"),
     };
-    let pads = match state.pads_store.lock() {
-        Ok(pads) => pads.clone(),
-        Err(error) => return log::warn!("device change ignored: {error}"),
-    };
     if let Some(status) = state
         .runtime
-        .refresh_audio(&settings, &state.paths, &pads, devices)
+        .refresh_audio(&settings, &state.paths, devices)
     {
         set_status(app, state, status);
         emit_playback(app, state);

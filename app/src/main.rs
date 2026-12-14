@@ -102,13 +102,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::new(paths, settings, pads);
     let status = {
         let settings = state.settings.lock().map(|settings| settings.clone());
-        let pads = state.pads_store.lock().map(|pads| pads.clone());
-        match (settings, pads) {
-            (Ok(settings), Ok(pads)) => state.runtime.start_audio(&settings, &state.paths, &pads),
-            (Err(error), _) => dto::EngineStatus::Stopped {
-                reason: error.to_string(),
-            },
-            (_, Err(error)) => dto::EngineStatus::Stopped {
+        match settings {
+            Ok(settings) => state.runtime.start_audio(&settings, &state.paths),
+            Err(error) => dto::EngineStatus::Stopped {
                 reason: error.to_string(),
             },
         }
