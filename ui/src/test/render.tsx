@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { App } from '../App'
 import { createFakeApi, type FakeEngineApi } from '../engine/fakeApi'
 import type { DeviceInfo, Settings } from '../engine/types'
@@ -14,9 +14,20 @@ export function makeApi({ firstRunDone = true, settings, devices }: Options = {}
   return createFakeApi({ firstRunDone, startTimers: false, settings, devices })
 }
 
-/** Renders the app and waits until the first snapshot has loaded. */
+/**
+ * Renders the app and waits until the first snapshot has loaded and the window is listening.
+ *
+ * The whole start runs inside one act(): the first render, the snapshot the engine answers with,
+ * the render of the main window and that window's effects (its subscriptions to file drops, meters
+ * and the rest). Rendering outside act() and then waiting for the "Starting" text to go is not
+ * enough: the snapshot would arrive outside act(), React would paint the window and leave its
+ * effects for a later task, and a test that emits an event on its first line would now and then
+ * find nobody listening.
+ */
 export async function renderApp(api: FakeEngineApi = makeApi()): Promise<FakeEngineApi> {
-  render(<App api={api} />)
+  await act(async () => {
+    render(<App api={api} />)
+  })
   await waitFor(() => {
     if (screen.queryByText('Starting')) throw new Error('still starting')
   })
