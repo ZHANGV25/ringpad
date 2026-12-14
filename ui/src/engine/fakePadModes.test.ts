@@ -97,6 +97,32 @@ describe('fake engine play modes', () => {
     api.dispose()
   })
 
+  it('stops a pad that plays alone on clearing and on a mode change, and only that pad', async () => {
+    vi.useFakeTimers()
+    const api = await board()
+    const seen: Playback[] = []
+    api.onPlayback((playback) => seen.push(playback))
+
+    await api.playPad({ slot: 0 })
+    await api.setPadMode({ slot: 1, mode: 'loop' })
+    await api.clearPad({ slot: 1 })
+    expect(await playing(api)).toEqual([0])
+    await api.setPadMode({ slot: 0, mode: 'overlap' })
+    expect(await playing(api)).toEqual([])
+    expect(seen.at(-1)).toMatchObject({ sending: false, pad: null })
+
+    await api.playPad({ slot: 2 })
+    await api.clearPad({ slot: 2 })
+    expect(await playing(api)).toEqual([])
+    expect(seen.at(-1)).toMatchObject({ sending: false, pad: null })
+
+    // The clip plays on: it is on the send player, but it is not the pad.
+    await api.sendClip()
+    await api.clearPad({ slot: 0 })
+    expect((await api.getSnapshot()).playback).toMatchObject({ sending: true, pad: null })
+    api.dispose()
+  })
+
   it('keeps a pad mode when a new sound is dropped on the pad, and refuses empty pads', async () => {
     const api = await board()
     await api.setPadMode({ slot: 1, mode: 'loop' })

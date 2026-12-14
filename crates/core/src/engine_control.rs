@@ -164,7 +164,7 @@ impl EngineHandle {
     }
 
     /// Queues a pad on its own voice, on top of whatever plays, without blocking. `looped` repeats
-    /// it until [`EngineHandle::stop_pad_voices`] or a stop.
+    /// it until [`EngineHandle::stop_pad`] or a stop.
     pub fn play_pad_voice(
         &mut self,
         pad: PadSound,
@@ -180,9 +180,10 @@ impl EngineHandle {
         Ok(())
     }
 
-    /// Queues a stop for every voice of one pad (one-based) without blocking.
-    pub fn stop_pad_voices(&mut self, slot: usize) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::StopVoices(slot))?;
+    /// Queues a stop for one pad (one-based) wherever it sounds, its voices and the send player,
+    /// without blocking. Anything else on the send player keeps playing.
+    pub fn stop_pad(&mut self, slot: usize) -> Result<(), EngineCommandError> {
+        self.push(EngineCommand::StopPad(slot))?;
         if let Some(bit) = pad_bit(slot) {
             self.shared.voices_playing.fetch_and(!bit, Ordering::AcqRel);
         }
@@ -391,7 +392,7 @@ pub(crate) enum EngineCommand {
     ReplaySend,
     PlayPreview(Clip),
     PlayVoice { pad: PadSound, looped: bool },
-    StopVoices(usize),
+    StopPad(usize),
     SetPadVolume { slot: usize, volume: f32 },
     SetPadMuteMic { slot: usize, mute_mic: bool },
     StopSend,

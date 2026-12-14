@@ -166,6 +166,13 @@ impl ClipPlayer {
         self.mute_mic = pad.mute_mic;
     }
 
+    /// Stops the pad playing now, if it is `pad`, with the same fade as [`ClipPlayer::stop`].
+    pub(crate) fn stop_pad(&mut self, pad: usize) {
+        if self.pad == Some(pad) {
+            self.stop();
+        }
+    }
+
     /// Changes whether the pad playing now, if it is `pad`, keeps the mic quiet.
     pub(crate) fn set_pad_mute_mic(&mut self, pad: usize, mute_mic: bool) {
         if self.pad == Some(pad) {

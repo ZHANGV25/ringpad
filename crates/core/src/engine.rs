@@ -393,15 +393,7 @@ impl Engine {
                     .voices_playing
                     .store(self.voices.playing_mask(), Ordering::Release);
             }
-            EngineCommand::StopVoices(slot) => {
-                let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
-                self.voices.stop_slot(slot, |clip| {
-                    retire_into(retired, overflow, clip);
-                });
-                self.shared
-                    .voices_playing
-                    .store(self.voices.playing_mask(), Ordering::Release);
-            }
+            EngineCommand::StopPad(slot) => self.stop_pad(slot),
             EngineCommand::SetPadVolume { slot, volume } => {
                 // A pad can sound in both lanes: its mode may have changed since it started.
                 self.voices.set_slot_gain(slot, volume);
@@ -447,6 +439,18 @@ impl Engine {
         self.retire_all(retired);
         // The send player is the "one sound at a time" lane: what starts there plays alone.
         self.stop_voices();
+    }
+
+    /// Stops one pad in both lanes. The next block reports whether anything else still sounds.
+    fn stop_pad(&mut self, slot: usize) {
+        let (retired, overflow) = (&mut self.retired, &mut self.retire_overflow);
+        self.voices.stop_slot(slot, |clip| {
+            retire_into(retired, overflow, clip);
+        });
+        self.shared
+            .voices_playing
+            .store(self.voices.playing_mask(), Ordering::Release);
+        self.player.stop_pad(slot);
     }
 
     fn stop_voices(&mut self) {

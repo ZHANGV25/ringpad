@@ -62,7 +62,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `rename_pad({ slot, name }) -> PadInfo`
 - `set_pad_volume({ slot, volume }) -> PadInfo`: also changes the pad while it sounds, in every play mode. The new level is reached within 8 ms, as a ramp and not a jump, so a dragged slider does not click.
 - `set_pad_hotkey({ slot, hotkey }) -> PadInfo`
-- `set_pad_mode({ slot, mode }) -> PadInfo`: `mode` is `restart`, `overlap`, `stop` or `loop`. Stops the pad if it is playing over other sounds, so a running loop is not left without a press to stop it.
+- `set_pad_mode({ slot, mode }) -> PadInfo`: `mode` is `restart`, `overlap`, `stop` or `loop`. Stops the pad if it is playing, so a running loop is not left without a press to stop it.
 - `set_pad_mute_mic({ slot, muteMic }) -> PadInfo`: also takes effect for the pad while it sounds.
 - `clear_pad({ slot })`
 - `begin_key_capture()`
@@ -98,7 +98,7 @@ Play modes. The engine has two lanes into the cable. The send player holds one s
 - `stop`: `play_pad` starts the pad, and stops it if it is playing.
 - `loop`: as `stop`, and the sound repeats until then.
 
-`stop_all()` and the stop hotkey stop both lanes. Clearing a pad stops it.
+`stop_all()` and the stop hotkey stop both lanes. Clearing a pad or changing its mode stops that pad in whichever lane it plays, with the same short fade, and leaves other sounds alone.
 
 Pad volume. A pad's volume is applied as it plays, after even loudness (which is part of the pad's own sound) and before the limiter. So moving it changes a sounding pad by exactly that much, and a stack of pads turned up still stays under full scale.
 

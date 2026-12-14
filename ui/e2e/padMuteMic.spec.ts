@@ -62,6 +62,35 @@ test.describe('mute my mic while a pad plays', () => {
   })
 })
 
+test.describe('a Restart pad that is taken away while it plays', () => {
+  test.beforeEach(async ({ page }) => {
+    await openMainWindow(page)
+    await fillPads(page, 2)
+    const sheet = await openPadSheet(page, 0)
+    await micSwitch(sheet).click()
+    await sheet.getByRole('button', { name: 'Done' }).click()
+    await pressKey(page, 'f1')
+    await expect(padKey(page, 0)).toHaveClass(/\bplaying\b/)
+    await expect(footer(page).getByText('Mic muted')).toBeVisible()
+  })
+
+  test('stops and gives the mic back when its mode is changed', async ({ page }) => {
+    const sheet = await openPadSheet(page, 0)
+    await sheet.getByRole('tab', { name: 'Overlap' }).click()
+    await expect(footer(page).getByText('Mic muted')).toHaveCount(0)
+    await expect(padKey(page, 0)).not.toHaveClass(/\bplaying\b/)
+  })
+
+  test('stops and gives the mic back when it is cleared', async ({ page }) => {
+    const sheet = await openPadSheet(page, 0)
+    await sheet.getByRole('button', { name: 'Clear pad' }).click()
+    await sheet.getByRole('button', { name: 'Clear', exact: true }).click()
+    await expect(sheet).toHaveCount(0)
+    await expect(footer(page).getByText('Mic muted')).toHaveCount(0)
+    expect((await enginePads(page))[0]).toBeNull()
+  })
+})
+
 test.describe('in the smallest window', () => {
   test.use({ viewport: { width: 340, height: 520 } })
 

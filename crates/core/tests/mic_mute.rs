@@ -4,7 +4,9 @@
 mod common;
 
 use common::{assert_all_approx, assert_approx, clip, BLOCK};
-use ringpad_core::actions::{play_pad, send_last, set_pad_mute_mic, stop_all, Session};
+use ringpad_core::actions::{
+    clear_pad, play_pad, send_last, set_pad_mode, set_pad_mute_mic, stop_all, Session,
+};
 use ringpad_core::engine::{Engine, EngineConfig};
 use ringpad_core::pads::PlayMode;
 use ringpad_core::voices::MAX_VOICES;
@@ -130,7 +132,6 @@ fn it_works_the_same_with_lower_my_voice_on() {
 /// How a pad that mutes the mic stops sounding.
 type Ending = (&'static str, &'static [PlayMode], fn(&mut Session));
 
-const ON_A_VOICE: &[PlayMode] = &[PlayMode::Overlap, PlayMode::Stop, PlayMode::Loop];
 const PRESSED_OFF: &[PlayMode] = &[PlayMode::Stop, PlayMode::Loop];
 
 /// Pad 1 mutes the mic and is sounding. Pad 2 plays alone and does not mute, and a clip is loaded.
@@ -156,9 +157,17 @@ const ENDINGS: &[Ending] = &[
             .play_send_clip(clip(&[0.0; BLOCK]))
             .expect("tone");
     }),
-    // Clearing a pad and changing its play mode both do this.
-    ("its voices are stopped", ON_A_VOICE, |session| {
-        session.handle.stop_pad_voices(1).expect("stop");
+    ("it is cleared", &EVERY_MODE, |session| {
+        clear_pad(session, 1).expect("clear");
+    }),
+    ("its play mode is changed", &EVERY_MODE, |session| {
+        let now = session.pads.get(1).expect("slot").expect("pad").mode;
+        let other = if now == PlayMode::Loop {
+            PlayMode::Restart
+        } else {
+            PlayMode::Loop
+        };
+        set_pad_mode(session, 1, other).expect("mode");
     }),
     ("the setting is turned off", &EVERY_MODE, |session| {
         set_pad_mute_mic(session, 1, false).expect("off");

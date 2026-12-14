@@ -7,7 +7,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use common::{clip, BLOCK};
-use ringpad_core::actions::{play_pad, set_pad_mute_mic, set_pad_volume, stop_all, Session};
+use ringpad_core::actions::{
+    play_pad, set_pad_mode, set_pad_mute_mic, set_pad_volume, stop_all, Session,
+};
 use ringpad_core::engine::{Engine, EngineConfig};
 use ringpad_core::pads::PlayMode;
 
@@ -84,6 +86,12 @@ fn pad_changes_never_allocate_or_free_on_the_audio_thread() {
             }
             set_pad_volume(&mut session, slot, (turn % 10) as f32 / 10.0).expect("volume");
             set_pad_mute_mic(&mut session, slot, turn % 7 < 3).expect("mute");
+        }
+        if turn % 7 == 5 {
+            // Stops the pad, as clearing it does.
+            let slot = 1 + turn % 4;
+            let mode = session.pads.get(slot).expect("slot").expect("pad").mode;
+            set_pad_mode(&mut session, slot, mode).expect("mode");
         }
         if turn % 50 == 49 {
             stop_all(&mut session).expect("stop");

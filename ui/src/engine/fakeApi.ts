@@ -214,7 +214,7 @@ export class FakeEngineApi implements EngineApi {
     const next = { ...pad, mode }
     this.pads = this.pads.map((current, index) => (index === slot ? next : current))
     // A loop that is running would have no press left to stop it.
-    this.endVoice(slot)
+    this.endPad(slot)
     this.emit('pads', clonePads(this.pads))
     return clonePad(next)
   }
@@ -236,6 +236,12 @@ export class FakeEngineApi implements EngineApi {
     if (!this.voices.has(slot)) return
     this.stopVoice(slot)
     this.emit('playback', { ...this.playback })
+  }
+
+  /** Stops a pad wherever it plays: over other sounds, or alone. */
+  private endPad(slot: number): void {
+    this.endVoice(slot)
+    if (this.playback.sending && this.playback.pad === slot) this.endSending()
   }
 
   private stopVoices(): void {
@@ -297,7 +303,7 @@ export class FakeEngineApi implements EngineApi {
   }
 
   async clearPad({ slot }: { slot: number }): Promise<void> {
-    this.endVoice(slot)
+    this.endPad(slot)
     this.pads = this.pads.map((current, index) => (index === slot ? null : current))
     this.emit('pads', clonePads(this.pads))
   }
@@ -537,14 +543,17 @@ export class FakeEngineApi implements EngineApi {
     this.stopVoices()
     this.clipHolding = true
     if (this.sendingTimer !== null) window.clearTimeout(this.sendingTimer)
-    this.sendingTimer = window.setTimeout(() => {
-      this.sendingTimer = null
-      this.playback = { ...this.playback, sending: false, pad: null }
-      this.emit('playback', { ...this.playback })
-      this.releaseClipAfterTail()
-    }, seconds * 1000)
+    this.sendingTimer = window.setTimeout(() => this.endSending(), seconds * 1000)
     this.emit('playback', { ...this.playback })
     this.recomputeTalk()
+  }
+
+  private endSending(): void {
+    if (this.sendingTimer !== null) window.clearTimeout(this.sendingTimer)
+    this.sendingTimer = null
+    this.playback = { ...this.playback, sending: false, pad: null }
+    this.emit('playback', { ...this.playback })
+    this.releaseClipAfterTail()
   }
 
   private releaseClipAfterTail(): void {

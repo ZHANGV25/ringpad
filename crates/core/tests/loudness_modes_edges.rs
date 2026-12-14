@@ -3,7 +3,7 @@
 mod common;
 
 use common::{assert_all_approx, clip, feed_mic, play_headphones, play_virtual, BLOCK};
-use ringpad_core::actions::{play_pad, stop_all, ActionEvent, Session};
+use ringpad_core::actions::{clear_pad, play_pad, stop_all, ActionEvent, Session};
 use ringpad_core::engine::{Engine, EngineConfig};
 use ringpad_core::loudness::{integrated_lufs, level, level_gain, MAX_LEVEL_GAIN, PEAK_CEILING};
 use ringpad_core::pads::PlayMode;
@@ -238,8 +238,7 @@ fn a_pad_emptied_while_it_loops_goes_quiet_and_is_not_marked_playing() {
     fill(&mut session, 3, &vec![0.05; BLOCK], PlayMode::Loop);
     play_pad(&mut session, 3).expect("play");
     play_virtual(&mut engine, 3);
-    session.pads.clear(3).expect("clear");
-    session.handle.stop_pad_voices(3).expect("stop");
+    clear_pad(&mut session, 3).expect("clear");
     // The stopped sound fades out within the first block (8 ms).
     play_virtual(&mut engine, 1);
     assert_all_approx(&play_virtual(&mut engine, 2), 0.0, 1e-6);

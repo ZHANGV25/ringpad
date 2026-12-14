@@ -252,7 +252,7 @@ pub fn play_pad(session: &mut Session, slot: usize) -> Result<ActionEvent, Actio
     if mode != PlayMode::Restart {
         let toggles = matches!(mode, PlayMode::Stop | PlayMode::Loop);
         if toggles && session.handle.pad_voice_playing(slot) {
-            session.handle.stop_pad_voices(slot)?;
+            session.handle.stop_pad(slot)?;
             return Ok(ActionEvent::StoppedPad { slot });
         }
         session
@@ -263,6 +263,21 @@ pub fn play_pad(session: &mut Session, slot: usize) -> Result<ActionEvent, Actio
     session.handle.play_pad_alone(sound)?;
     session.playing_pad = Some(slot);
     Ok(ActionEvent::PlayingPad { slot })
+}
+
+/// Changes what a press does to a pad, and stops the pad if it sounds: a running loop would
+/// otherwise have no press left to stop it.
+pub fn set_pad_mode(session: &mut Session, slot: usize, mode: PlayMode) -> Result<(), ActionError> {
+    session.pads.set_mode(slot, mode)?;
+    session.handle.stop_pad(slot)?;
+    Ok(())
+}
+
+/// Empties a pad, and stops it if it sounds. The pad is empty even when the engine cannot be told.
+pub fn clear_pad(session: &mut Session, slot: usize) -> Result<(), ActionError> {
+    session.pads.clear(slot)?;
+    session.handle.stop_pad(slot)?;
+    Ok(())
 }
 
 /// Sets a pad's volume, for its next press and for wherever it sounds now. The pad keeps the new

@@ -395,13 +395,9 @@ pub async fn set_pad_mode(
     let one = slot_one_based(slot)?;
     {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        session
-            .pads
-            .set_mode(one, mode.into())
-            .map_err(string_error)?;
-        // A loop that is running would otherwise have no press left to stop it.
-        session.handle.stop_pad_voices(one).map_err(string_error)?;
+        let stopped = actions::set_pad_mode(&mut session, one, mode.into());
         save_pad_metadata(&state, &session.pads)?;
+        stopped.map_err(string_error)?;
     }
     emit_pads(&app, &state)?;
     emit_playback(&app, &state);
@@ -463,7 +459,7 @@ pub async fn set_pad_hotkey(
     pad_by_slot(&state, one)
 }
 
-/// Clears a pad.
+/// Clears a pad, and stops it if it is playing.
 #[tauri::command]
 pub async fn clear_pad(
     app: AppHandle,
@@ -473,8 +469,9 @@ pub async fn clear_pad(
     let one = slot_one_based(slot)?;
     {
         let mut session = state.runtime.session.lock().map_err(lock_error)?;
-        session.pads.clear(one).map_err(string_error)?;
-        let _ = session.handle.stop_pad_voices(one);
+        if let Err(error) = actions::clear_pad(&mut session, one) {
+            log::warn!("pad {one} was cleared but may still sound: {error}");
+        }
         let _ = std::fs::remove_file(import::slot_path(&state.paths.slots_dir, one));
         let mut store = state.pads_store.lock().map_err(lock_error)?;
         store.reset_slot(one);
