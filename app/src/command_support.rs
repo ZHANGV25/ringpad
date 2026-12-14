@@ -111,6 +111,7 @@ pub fn save_pad_metadata(
             metadata.volume = pad.volume;
             metadata.hotkey = pad.hotkey;
             metadata.play_mode = pad.mode.into();
+            metadata.mute_mic = pad.mute_mic;
         }
     }
     store.save(&state.paths.pads_json).map_err(string_error)

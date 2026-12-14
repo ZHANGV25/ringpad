@@ -20,6 +20,8 @@ struct Voice {
     looped: bool,
     /// One-based pad slot the voice belongs to.
     slot: usize,
+    /// Whether the mic stays quiet while this voice sounds.
+    mute_mic: bool,
     /// Order of starting, to find the oldest.
     order: u64,
     /// Samples left of the fade-out once the voice was told to stop.
@@ -79,6 +81,7 @@ impl VoiceBank {
             gain: GainRamp::new(pad.volume),
             looped,
             slot: pad.slot,
+            mute_mic: pad.mute_mic,
             order: self.started,
             fade_left: None,
         };
@@ -100,6 +103,24 @@ impl VoiceBank {
                 voice.gain.move_to(gain);
             }
         }
+    }
+
+    /// Changes whether one pad's voices keep the mic quiet.
+    pub(crate) fn set_slot_mute_mic(&mut self, slot: usize, mute_mic: bool) {
+        for voice in self.voices.iter_mut().flatten() {
+            if voice.slot == slot {
+                voice.mute_mic = mute_mic;
+            }
+        }
+    }
+
+    /// True while a voice that keeps the mic quiet sounds. One that was told to stop no longer
+    /// counts, so the mic comes back as the sound fades out.
+    pub(crate) fn mutes_mic(&self) -> bool {
+        self.voices
+            .iter()
+            .flatten()
+            .any(|voice| voice.mute_mic && voice.fade_left.is_none())
     }
 
     /// Stops every voice of one pad.

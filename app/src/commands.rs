@@ -408,6 +408,25 @@ pub async fn set_pad_mode(
     pad_by_slot(&state, one)
 }
 
+/// Sets whether the person's mic goes quiet while a pad sounds, also for the pad while it sounds.
+#[tauri::command]
+pub async fn set_pad_mute_mic(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    slot: usize,
+    mute_mic: bool,
+) -> Result<PadInfo, String> {
+    let one = slot_one_based(slot)?;
+    {
+        let mut session = state.runtime.session.lock().map_err(lock_error)?;
+        let heard = actions::set_pad_mute_mic(&mut session, one, mute_mic);
+        save_pad_metadata(&state, &session.pads)?;
+        heard.map_err(string_error)?;
+    }
+    emit_pads(&app, &state)?;
+    pad_by_slot(&state, one)
+}
+
 /// Sets pad hotkey.
 #[tauri::command]
 pub async fn set_pad_hotkey(

@@ -219,6 +219,13 @@ export class FakeEngineApi implements EngineApi {
     return clonePad(next)
   }
 
+  async setPadMuteMic({ slot, muteMic }: { slot: number; muteMic: boolean }): Promise<PadInfo> {
+    const next = { ...requirePad(this.pads, slot), muteMic }
+    this.pads = this.pads.map((current, index) => (index === slot ? next : current))
+    this.emit('pads', clonePads(this.pads))
+    return clonePad(next)
+  }
+
   private stopVoice(slot: number): void {
     const timer = this.voices.get(slot)
     if (timer != null) window.clearTimeout(timer)
@@ -251,7 +258,8 @@ export class FakeEngineApi implements EngineApi {
   async importPad({ slot, path }: { slot: number; path: string }): Promise<PadInfo> {
     const name = cleanName(path) || `Pad ${slot + 1}`
     const made = makePad(slot, name, 2.8, makePeaks(120, slot + 9, this.random), DEFAULT_PAD_HOTKEYS[slot] ?? null)
-    const pad = { ...made, mode: this.pads[slot]?.mode ?? made.mode }
+    const before = this.pads[slot]
+    const pad = { ...made, mode: before?.mode ?? made.mode, muteMic: before?.muteMic ?? made.muteMic }
     this.pads = this.pads.map((current, index) => (index === slot ? pad : current))
     this.emit('pads', clonePads(this.pads))
     return clonePad(pad)

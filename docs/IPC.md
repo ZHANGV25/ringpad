@@ -30,9 +30,11 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 
 `ClipInfo`: `id`, `seconds`, `peaks` with 120 values, `savedPath`.
 
-`PadInfo`: `slot` from `0` to `7`, `name`, `seconds`, `volume`, `hotkey`, `mode`, `peaks` with 48 values.
+`PadInfo`: `slot` from `0` to `7`, `name`, `seconds`, `volume`, `hotkey`, `mode`, `muteMic`, `peaks` with 48 values.
 
 `mode` is what a press does: `restart` (the default, and how every pad saved before modes existed loads), `overlap`, `stop` or `loop`. See Play modes below.
+
+`muteMic` (default `false`, also for every pad saved before it existed): the person's mic goes quiet while this pad sounds. See Pads that mute the mic below.
 
 `Meters`: `source`, `mic`, `outgoing`, each `0` to `1`.
 
@@ -61,6 +63,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `set_pad_volume({ slot, volume }) -> PadInfo`: also changes the pad while it sounds, in every play mode. The new level is reached within 8 ms, as a ramp and not a jump, so a dragged slider does not click.
 - `set_pad_hotkey({ slot, hotkey }) -> PadInfo`
 - `set_pad_mode({ slot, mode }) -> PadInfo`: `mode` is `restart`, `overlap`, `stop` or `loop`. Stops the pad if it is playing over other sounds, so a running loop is not left without a press to stop it.
+- `set_pad_mute_mic({ slot, muteMic }) -> PadInfo`: also takes effect for the pad while it sounds.
 - `clear_pad({ slot })`
 - `begin_key_capture()`
 - `cancel_key_capture()`
@@ -98,6 +101,8 @@ Play modes. The engine has two lanes into the cable. The send player holds one s
 `stop_all()` and the stop hotkey stop both lanes. Clearing a pad stops it.
 
 Pad volume. A pad's volume is applied as it plays, after even loudness (which is part of the pad's own sound) and before the limiter. So moving it changes a sounding pad by exactly that much, and a stack of pads turned up still stays under full scale.
+
+Pads that mute the mic. While any pad with `muteMic` sounds, in either lane, the mic does not reach the cable: it fades out over 10 ms when the first one starts and back in over 150 ms when the last one ends, is stopped or cut, or has `muteMic` turned off. `stop_all()` ends them all. This is apart from the mic gate (see Talk) and from `ducking`: the mic is heard only when the gate is open and no pad mutes it, so a pad never turns on a mic the person turned off, and `TalkState.micOpen` does not change. The footer shows "Mic muted" meanwhile.
 
 Limiter. Everything that goes to the cable (pads, the clip, the mic) passes one limiter, and so does what plays in the headphones. Below full scale it changes nothing. When several sounds add up past full scale it turns the whole mix down at once and lets it back up over about 80 ms, instead of flattening the waves. The `meters.outgoing` peak is read after it, so it is what listeners get.
 

@@ -62,6 +62,7 @@ export const tauriApi: EngineApi = {
   setPadVolume: (args: { slot: number; volume: number }) => command<PadInfo>('set_pad_volume', args),
   setPadHotkey: (args: { slot: number; hotkey: string | null }) => command<PadInfo>('set_pad_hotkey', args),
   setPadMode: (args: { slot: number; mode: PlayMode }) => command<PadInfo>('set_pad_mode', args),
+  setPadMuteMic: (args: { slot: number; muteMic: boolean }) => command<PadInfo>('set_pad_mute_mic', args),
   clearPad: (args: { slot: number }) => command<void>('clear_pad', args),
   beginKeyCapture: () => command<void>('begin_key_capture'),
   cancelKeyCapture: () => command<void>('cancel_key_capture'),

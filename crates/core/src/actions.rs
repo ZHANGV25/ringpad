@@ -275,6 +275,17 @@ pub fn set_pad_volume(session: &mut Session, slot: usize, volume: f32) -> Result
     Ok(())
 }
 
+/// Sets whether the mic goes quiet while a pad sounds, also for the pad while it sounds now.
+pub fn set_pad_mute_mic(
+    session: &mut Session,
+    slot: usize,
+    mute_mic: bool,
+) -> Result<(), ActionError> {
+    session.pads.set_mute_mic(slot, mute_mic)?;
+    session.handle.set_pad_mute_mic(slot, mute_mic)?;
+    Ok(())
+}
+
 /// Loads saved slot WAV files from `slots_dir`.
 pub fn load_slots(session: &mut Session) -> Vec<ActionEvent> {
     let mut events = Vec::new();

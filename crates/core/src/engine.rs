@@ -43,6 +43,10 @@ pub const DUCK_GAIN: f32 = 0.15;
 pub const DUCK_ATTACK_SECONDS: f32 = 0.010;
 /// Duck release duration in seconds.
 pub const DUCK_RELEASE_SECONDS: f32 = 0.150;
+/// How long the mic takes to go quiet when a pad that mutes it starts.
+pub const PAD_MUTE_SECONDS: f32 = 0.010;
+/// How long the mic takes to come back once the last such pad has stopped.
+pub const PAD_UNMUTE_SECONDS: f32 = 0.150;
 /// Mic gate fade duration in seconds.
 pub const MIC_GATE_SECONDS: f32 = 0.005;
 
@@ -75,6 +79,8 @@ pub struct Engine {
     voice_fifo: Option<SampleFifo>,
     gate: Option<EchoGate>,
     duck_state: f32,
+    /// The mic's gain under pads that mute it: 0 while one sounds, else 1.
+    pad_mute_state: f32,
     mic_gate_state: f32,
     mix_scratch: Vec<f32>,
     clip_scratch: Vec<f32>,
@@ -129,6 +135,7 @@ impl Engine {
             gate: (config.monitoring && config.recording_headphones)
                 .then(|| EchoGate::new(ECHO_TAIL_SECONDS)),
             duck_state: 1.0,
+            pad_mute_state: 1.0,
             mic_gate_state: 1.0,
             mix_scratch: vec![0.0; rate as usize + 4],
             clip_scratch: vec![0.0; rate as usize + 4],
@@ -244,6 +251,8 @@ impl Engine {
     }
 
     fn render_virtual_mic_chunk(&mut self, out: &mut [f32]) {
+        // Asked before the pads move on, so the mic stays out to the end of the block a pad ends in.
+        let pad_mutes_mic = self.player.mutes_mic() || self.voices.mutes_mic();
         let was_playing = self.player.playing();
         self.player.pull_into(&mut self.clip_scratch[..out.len()]);
         let player_playing = was_playing || self.player.playing();
@@ -284,7 +293,8 @@ impl Engine {
             let mic = self.mic_scratch[index];
             let gate = self.next_mic_gate_gain();
             let duck = self.next_duck_gain(clip_playing);
-            let voice = mic * gate * duck;
+            let pad_mute = self.next_pad_mute_gain(pad_mutes_mic);
+            let voice = mic * gate * duck * pad_mute;
             self.voice_level = voice.abs().max(self.voice_level * self.voice_release);
             if self.voice_level < 1e-6 {
                 self.voice_level = 0.0;
@@ -396,6 +406,10 @@ impl Engine {
                 // A pad can sound in both lanes: its mode may have changed since it started.
                 self.voices.set_slot_gain(slot, volume);
                 self.player.set_pad_gain(slot, volume);
+            }
+            EngineCommand::SetPadMuteMic { slot, mute_mic } => {
+                self.voices.set_slot_mute_mic(slot, mute_mic);
+                self.player.set_pad_mute_mic(slot, mute_mic);
             }
             EngineCommand::StopSend => self.stop_send(),
             EngineCommand::StopPreview => self.stop_preview(),
@@ -513,6 +527,17 @@ impl Engine {
             self.duck_state = (self.duck_state - step).max(target);
         }
         self.duck_state
+    }
+
+    /// Kept apart from the mic gate, which is the person's own switch: both must be open for the
+    /// mic to be heard, so a pad can never turn on a mic the person turned off.
+    fn next_pad_mute_gain(&mut self, muted: bool) -> f32 {
+        self.pad_mute_state = if muted {
+            (self.pad_mute_state - 1.0 / (PAD_MUTE_SECONDS * self.rate as f32)).max(0.0)
+        } else {
+            (self.pad_mute_state + 1.0 / (PAD_UNMUTE_SECONDS * self.rate as f32)).min(1.0)
+        };
+        self.pad_mute_state
     }
 
     fn next_mic_gate_gain(&mut self) -> f32 {

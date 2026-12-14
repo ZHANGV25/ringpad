@@ -53,6 +53,7 @@ fn main() {
             commands::rename_pad,
             commands::set_pad_volume,
             commands::set_pad_mode,
+            commands::set_pad_mute_mic,
             commands::set_pad_hotkey,
             commands::clear_pad,
             commands::begin_key_capture,

@@ -110,6 +110,8 @@ export interface PadInfo {
   volume: number
   hotkey: string | null
   mode: PlayMode
+  /** Whether the person's mic goes quiet while this pad sounds. */
+  muteMic: boolean
   peaks: number[]
 }
 

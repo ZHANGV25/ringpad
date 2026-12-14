@@ -22,6 +22,8 @@ pub struct ClipPlayer {
     gain: GainRamp,
     /// The one-based pad playing now, or `None` for the clip, the test tone and a preview.
     pad: Option<usize>,
+    /// Whether the mic stays quiet while that pad sounds.
+    mute_mic: bool,
     /// The fading end of what was stopped or replaced while it sounded, so neither is a click.
     tail: [f32; TAIL],
     tail_pos: usize,
@@ -44,6 +46,7 @@ impl ClipPlayer {
             pos: 0,
             gain: GainRamp::new(1.0),
             pad: None,
+            mute_mic: false,
             tail: [0.0; TAIL],
             tail_pos: TAIL,
         }
@@ -66,6 +69,7 @@ impl ClipPlayer {
         self.pos = 0;
         self.gain = GainRamp::new(gain);
         self.pad = pad;
+        self.mute_mic = false;
         std::mem::replace(&mut self.playing, clip)
     }
 
@@ -159,6 +163,19 @@ impl ClipPlayer {
     /// Starts a pad at its volume. It leaves the loaded clip alone too.
     pub(crate) fn play_pad_for_audio(&mut self, pad: PadSound, mut retire: impl FnMut(Clip)) {
         retire(self.start(pad.clip, pad.volume, Some(pad.slot)));
+        self.mute_mic = pad.mute_mic;
+    }
+
+    /// Changes whether the pad playing now, if it is `pad`, keeps the mic quiet.
+    pub(crate) fn set_pad_mute_mic(&mut self, pad: usize, mute_mic: bool) {
+        if self.pad == Some(pad) {
+            self.mute_mic = mute_mic;
+        }
+    }
+
+    /// True while a pad that keeps the mic quiet has sound left.
+    pub(crate) fn mutes_mic(&self) -> bool {
+        self.mute_mic && self.playing()
     }
 
     /// Moves the pad playing now to a new level, if it is `pad`. A sound that has not been heard

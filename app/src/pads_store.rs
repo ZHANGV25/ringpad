@@ -76,6 +76,9 @@ pub struct PadMetadata {
     /// `restart`, which is how every pad played then.
     #[serde(default)]
     pub play_mode: PlayModeSetting,
+    /// Whether the mic goes quiet while the pad sounds. Off in files saved before it existed.
+    #[serde(default)]
+    pub mute_mic: bool,
 }
 
 /// Metadata for all pads.
@@ -152,6 +155,7 @@ impl PadsStore {
             let _ = bank.set_volume(metadata.slot, metadata.volume);
             let _ = bank.set_hotkey(metadata.slot, metadata.hotkey.clone());
             let _ = bank.set_mode(metadata.slot, metadata.play_mode.into());
+            let _ = bank.set_mute_mic(metadata.slot, metadata.mute_mic);
         }
     }
 
@@ -192,6 +196,7 @@ fn default_metadata(slot: usize) -> PadMetadata {
         volume: 1.0,
         hotkey: DEFAULT_PAD_HOTKEYS[slot - 1].map(str::to_string),
         play_mode: PlayModeSetting::default(),
+        mute_mic: false,
     }
 }
 
@@ -294,7 +299,7 @@ mod tests {
         assert!(store
             .pads
             .iter()
-            .all(|pad| pad.play_mode == PlayModeSetting::Restart));
+            .all(|pad| pad.play_mode == PlayModeSetting::Restart && !pad.mute_mic));
 
         let mut bank = PadBank::new();
         bank.store(5, clip_from_vec(vec![0.1; 8]), "x")
@@ -303,6 +308,66 @@ mod tests {
         let pad = bank.get(5).expect("bounds").expect("filled");
         assert_eq!(pad.mode, PlayMode::Restart);
         assert_eq!(pad.name, "Clutch");
+    }
+
+    /// A pads.json exactly as version 0.2.0 wrote it: play modes, but no mic setting.
+    const PADS_JSON_0_2_0: &str = r#"{
+  "pads": [
+    { "slot": 1, "name": "gg", "volume": 0.8, "hotkey": "f1", "playMode": "loop" },
+    { "slot": 2, "name": "Airhorn", "volume": 1.0, "hotkey": "f2", "playMode": "overlap" },
+    { "slot": 3, "name": "Pad 3", "volume": 1.0, "hotkey": "f3", "playMode": "stop" },
+    { "slot": 4, "name": "Pad 4", "volume": 1.0, "hotkey": "f4", "playMode": "restart" },
+    { "slot": 5, "name": "Clutch", "volume": 0.35, "hotkey": "mouse4", "playMode": "restart" },
+    { "slot": 6, "name": "Pad 6", "volume": 1.0, "hotkey": null, "playMode": "restart" },
+    { "slot": 7, "name": "Pad 7", "volume": 1.0, "hotkey": null, "playMode": "restart" },
+    { "slot": 8, "name": "Pad 8", "volume": 1.0, "hotkey": null, "playMode": "restart" }
+  ]
+}"#;
+
+    #[test]
+    fn a_board_saved_before_the_mic_setting_loads_unchanged_with_it_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pads.json");
+        std::fs::write(&path, PADS_JSON_0_2_0).expect("write");
+        let store = PadsStore::load(&path).expect("load");
+
+        // Saved again, the file holds what it held before, and the new setting beside it.
+        store.save(&path).expect("save");
+        let before: serde_json::Value = serde_json::from_str(PADS_JSON_0_2_0).expect("json");
+        let after: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        for slot in 0..PAD_COUNT {
+            let (before, after) = (&before["pads"][slot], &after["pads"][slot]);
+            for key in ["slot", "name", "hotkey", "playMode"] {
+                assert_eq!(before[key], after[key], "pad {slot}: {key}");
+            }
+            let volume = |pad: &serde_json::Value| pad["volume"].as_f64().expect("volume");
+            assert!((volume(before) - volume(after)).abs() < 1e-6);
+            assert_eq!(after["muteMic"], false);
+        }
+    }
+
+    #[test]
+    fn the_mic_setting_is_saved_reaches_the_pad_and_goes_with_a_cleared_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("pads.json");
+        let mut store = PadsStore::default();
+        store.get_mut(3).expect("slot").mute_mic = true;
+        store.save(&path).expect("save");
+        let mut store = PadsStore::load(&path).expect("load");
+
+        let mut bank = PadBank::new();
+        for slot in [2, 3] {
+            bank.store(slot, clip_from_vec(vec![0.1; 8]), "x")
+                .expect("store");
+        }
+        store.apply_to_bank(&mut bank);
+        let muted = |slot| bank.get(slot).expect("bounds").expect("filled").mute_mic;
+        assert!(!muted(2));
+        assert!(muted(3));
+
+        store.reset_slot(3);
+        assert!(!store.get(3).expect("slot").mute_mic);
     }
 
     #[test]

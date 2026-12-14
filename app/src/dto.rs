@@ -89,6 +89,8 @@ pub struct PadInfo {
     pub hotkey: Option<String>,
     /// What a press does: restart, overlap, stop or loop.
     pub mode: PlayModeSetting,
+    /// Whether the mic goes quiet while the pad sounds.
+    pub mute_mic: bool,
     /// Waveform peaks.
     pub peaks: Vec<f32>,
 }
@@ -256,6 +258,7 @@ pub fn pad_info(slot: &PadSlot, rate: u32) -> PadInfo {
         volume: slot.volume,
         hotkey: slot.hotkey.clone(),
         mode: slot.mode.into(),
+        mute_mic: slot.mute_mic,
         peaks: peaks(&slot.clip, 48),
     }
 }
@@ -325,6 +328,20 @@ mod tests {
         assert_eq!(info.id, "clip-1");
         assert_eq!(info.seconds, 1.0);
         assert_eq!(info.peaks.len(), 120);
+    }
+
+    #[test]
+    fn a_pad_tells_the_ui_whether_it_mutes_the_mic() {
+        let mut bank = PadBank::new();
+        bank.store(2, clip_from_vec(vec![0.1; 8]), "x")
+            .expect("store");
+        let sent = |bank: &PadBank| {
+            let pads = pads_info(bank, &PadsStore::default(), 48_000);
+            serde_json::to_value(&pads).expect("json")[1]["muteMic"].clone()
+        };
+        assert_eq!(sent(&bank), false);
+        bank.set_mute_mic(2, true).expect("mute");
+        assert_eq!(sent(&bank), true);
     }
 
     #[test]

@@ -204,6 +204,20 @@ impl EngineHandle {
         })
     }
 
+    /// Queues whether one pad (one-based) keeps the mic quiet, for wherever it sounds now, without
+    /// blocking. The person's own mic switch ([`EngineHandle::set_mic_open`]) is a separate one:
+    /// the mic is heard only when neither holds it.
+    pub fn set_pad_mute_mic(
+        &mut self,
+        slot: usize,
+        mute_mic: bool,
+    ) -> Result<(), EngineCommandError> {
+        if self.commands.is_abandoned() {
+            return Ok(());
+        }
+        self.push(EngineCommand::SetPadMuteMic { slot, mute_mic })
+    }
+
     /// Queues send-player stop without blocking.
     pub fn stop_send(&mut self) -> Result<(), EngineCommandError> {
         self.push(EngineCommand::StopSend)?;
@@ -379,6 +393,7 @@ pub(crate) enum EngineCommand {
     PlayVoice { pad: PadSound, looped: bool },
     StopVoices(usize),
     SetPadVolume { slot: usize, volume: f32 },
+    SetPadMuteMic { slot: usize, mute_mic: bool },
     StopSend,
     StopPreview,
     StopAll,

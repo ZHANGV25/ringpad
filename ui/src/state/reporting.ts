@@ -53,6 +53,7 @@ export function withReporting(api: EngineApi, report: Report, onDevices: OnDevic
     setPadVolume: (args) => guard(() => api.setPadVolume(args)),
     setPadHotkey: (args) => guard(() => api.setPadHotkey(args)),
     setPadMode: (args) => guard(() => api.setPadMode(args)),
+    setPadMuteMic: (args) => guard(() => api.setPadMuteMic(args)),
     clearPad: (args) => guard(() => api.clearPad(args)),
     beginKeyCapture: () => guard(() => api.beginKeyCapture()),
     cancelKeyCapture: () => guard(() => api.cancelKeyCapture()),

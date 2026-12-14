@@ -48,6 +48,7 @@ export interface EngineApi {
   setPadVolume(args: { slot: number; volume: number }): Promise<PadInfo>
   setPadHotkey(args: { slot: number; hotkey: string | null }): Promise<PadInfo>
   setPadMode(args: { slot: number; mode: PlayMode }): Promise<PadInfo>
+  setPadMuteMic(args: { slot: number; muteMic: boolean }): Promise<PadInfo>
   clearPad(args: { slot: number }): Promise<void>
   beginKeyCapture(): Promise<void>
   cancelKeyCapture(): Promise<void>
