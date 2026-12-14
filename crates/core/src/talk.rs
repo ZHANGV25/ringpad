@@ -63,10 +63,16 @@ impl Talk {
     /// Replaces the configuration.
     pub fn set_config(&mut self, config: TalkConfig) {
         if self.config.mic_mode != config.mic_mode {
-            self.talk_down = false;
-            self.toggled = false;
+            self.rest();
         }
         self.config = config;
+    }
+
+    /// Puts the mic where its mode leaves it with no key pressed. For when the talk key is no
+    /// longer the one that was pressed, so nothing else would turn the mic off again.
+    pub fn rest(&mut self) {
+        self.talk_down = false;
+        self.toggled = false;
     }
 
     /// Applies a Ringpad talk-key edge.
@@ -84,8 +90,7 @@ impl Talk {
 
     /// Releases all talk state immediately.
     pub fn stop(&mut self) {
-        self.talk_down = false;
-        self.toggled = false;
+        self.rest();
         self.lead_until = None;
         self.pending_until = None;
         self.tail_until = None;

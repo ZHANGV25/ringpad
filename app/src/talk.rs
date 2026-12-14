@@ -17,6 +17,9 @@ const CRASH_MARKER: &str = "talk-held.json";
 /// Coordinates core talk state, key output, and the persisted crash marker.
 pub struct TalkController {
     talk: Talk,
+    /// The key the person talks with. Kept in here, so a press is matched and applied without a
+    /// change of the settings in between.
+    talk_key: Option<String>,
     output: Box<dyn KeyOutput>,
     game_keys: Vec<String>,
     talk_only_app: Option<String>,
@@ -42,6 +45,7 @@ impl TalkController {
         let talk = Talk::new(config_from_settings(&settings));
         let mut controller = Self {
             talk,
+            talk_key: settings.hotkeys.talk.clone(),
             output,
             game_keys: settings.game_talk_keys.clone(),
             talk_only_app: settings.talk_only_app.clone(),
@@ -62,9 +66,21 @@ impl TalkController {
     /// Applies new settings and returns a changed talk event, when any.
     pub fn apply_settings(&mut self, settings: &Settings) -> Option<TalkState> {
         self.talk.set_config(config_from_settings(settings));
+        let next = settings.hotkeys.talk.as_deref();
+        if !next.map_or(self.talk_key.is_none(), |next| self.is_talk_key(next)) {
+            self.talk.rest();
+        }
+        self.talk_key = next.map(str::to_string);
         self.game_keys.clone_from(&settings.game_talk_keys);
         self.talk_only_app.clone_from(&settings.talk_only_app);
         self.changed()
+    }
+
+    /// Whether the person talks with this key.
+    #[must_use]
+    pub fn is_talk_key(&self, key: &str) -> bool {
+        let talk_key = self.talk_key.as_deref();
+        talk_key.is_some_and(|talk_key| talk_key.eq_ignore_ascii_case(key))
     }
 
     /// Applies a Ringpad talk-key edge.
