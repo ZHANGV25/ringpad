@@ -20,6 +20,8 @@ pub struct TalkController {
     /// The key the person talks with. Kept in here, so a press is matched and applied without a
     /// change of the settings in between.
     talk_key: Option<String>,
+    /// Whether Windows showed the talk key as down since it was last pressed.
+    seen_down: bool,
     output: Box<dyn KeyOutput>,
     game_keys: Vec<String>,
     talk_only_app: Option<String>,
@@ -45,7 +47,8 @@ impl TalkController {
         let talk = Talk::new(config_from_settings(&settings));
         let mut controller = Self {
             talk,
-            talk_key: settings.hotkeys.talk.clone(),
+            talk_key: talk_key(&settings),
+            seen_down: false,
             output,
             game_keys: settings.game_talk_keys.clone(),
             talk_only_app: settings.talk_only_app.clone(),
@@ -66,11 +69,11 @@ impl TalkController {
     /// Applies new settings and returns a changed talk event, when any.
     pub fn apply_settings(&mut self, settings: &Settings) -> Option<TalkState> {
         self.talk.set_config(config_from_settings(settings));
-        let next = settings.hotkeys.talk.as_deref();
-        if !next.map_or(self.talk_key.is_none(), |next| self.is_talk_key(next)) {
+        let talk_key = talk_key(settings);
+        if talk_key != self.talk_key {
             self.talk.rest();
+            self.talk_key = talk_key;
         }
-        self.talk_key = next.map(str::to_string);
         self.game_keys.clone_from(&settings.game_talk_keys);
         self.talk_only_app.clone_from(&settings.talk_only_app);
         self.changed()
@@ -85,6 +88,7 @@ impl TalkController {
 
     /// Applies a Ringpad talk-key edge.
     pub fn on_talk_key(&mut self, down: bool) -> Option<TalkState> {
+        self.seen_down = false;
         self.talk.talk_key(down);
         self.changed()
     }
@@ -108,6 +112,7 @@ impl TalkController {
 
     /// Ticks the talk controller.
     pub fn tick(&mut self, now: f64, sending: bool) -> Option<TalkState> {
+        self.notice_lost_release();
         if self.test_until.is_some_and(|until| now < until) {
             return self.changed();
         }
@@ -155,6 +160,32 @@ impl TalkController {
             mic_open: self.talk.mic_open(),
             holding: self.output.holding(),
             blocked: self.blocked.clone(),
+        }
+    }
+
+    /// Lets go of a held talk key once Windows no longer shows it as down. Its release never gets
+    /// here when the PC is locked, or an administrator's window is in front, as the person lets go.
+    /// Only a key that Windows did show as down counts: another program can keep one to itself. And
+    /// not one Ringpad presses for the game too: its own release looks like the person's.
+    fn notice_lost_release(&mut self) {
+        if !self.talk.key_down() {
+            return;
+        }
+        let Some(key) = self.talk_key.as_deref() else {
+            return;
+        };
+        if self.output.recently_sent(key) {
+            self.seen_down = false;
+            return;
+        }
+        match self.output.is_down(key) {
+            Some(true) => self.seen_down = true,
+            Some(false) if self.seen_down => {
+                log::info!("the talk key went up unseen");
+                ringpad_windows::hotkeys::forget_key(key);
+                self.talk.talk_key(false);
+            }
+            _ => {}
         }
     }
 
@@ -233,6 +264,12 @@ impl TalkController {
     }
 }
 
+/// The key the person talks with, spelled as Ringpad names the keys it sees.
+fn talk_key(settings: &Settings) -> Option<String> {
+    let key = settings.hotkeys.talk.as_deref();
+    key.map(str::to_ascii_lowercase)
+}
+
 /// Releases keys from a previous crashed run and removes its marker.
 pub fn release_crash_marker(data_dir: &Path) {
     let path = marker_path(data_dir);
@@ -266,6 +303,8 @@ pub(crate) mod test_support {
     #[derive(Default)]
     pub(crate) struct FakeState {
         pub(crate) held: Vec<String>,
+        /// What the person holds down, as Windows shows it.
+        pub(crate) down: Vec<String>,
         pub(crate) fail: Option<String>,
     }
 
@@ -303,6 +342,11 @@ pub(crate) mod test_support {
             self.0
                 .lock()
                 .is_ok_and(|state| state.held.iter().any(|held| held == key))
+        }
+
+        fn is_down(&self, key: &str) -> Option<bool> {
+            let state = self.0.lock().ok()?;
+            Some(state.down.iter().any(|down| down == key))
         }
     }
 }
@@ -366,6 +410,15 @@ mod tests {
             fake,
             dir,
         )
+    }
+
+    fn talks_with_f11(mic_mode: MicModeSetting) -> Settings {
+        let mut settings = Settings {
+            mic_mode,
+            ..Settings::default()
+        };
+        settings.hotkeys.talk = Some("f11".to_string());
+        settings
     }
 
     fn settings() -> Settings {
@@ -495,5 +548,89 @@ mod tests {
         assert!(dir.path().join(CRASH_MARKER).exists());
         talk.stop();
         assert!(!dir.path().join(CRASH_MARKER).exists());
+    }
+
+    /// The PC is locked, or an administrator's window comes to the front, with the key held: its
+    /// release goes there.
+    #[test]
+    fn a_talk_key_let_go_where_ringpad_cannot_see_it_turns_the_mic_off() {
+        let (mut talk, fake, _dir) = controller(talks_with_f11(MicModeSetting::PushToTalk));
+        let windows_shows = |keys: &[&str]| {
+            fake.lock().expect("fake").down = keys.iter().map(|key| key.to_string()).collect();
+        };
+        talk.on_talk_key(true).expect("opens");
+        windows_shows(&["f11"]);
+        assert_eq!(talk.tick(1.0, false), None, "held");
+        windows_shows(&[]);
+        assert!(!talk.tick(1.1, false).expect("changed").mic_open);
+        // And the next press talks again.
+        assert!(talk.on_talk_key(true).expect("changed").mic_open);
+        assert_eq!(
+            talk.tick(1.2, false),
+            None,
+            "just pressed, Windows is a moment behind"
+        );
+        windows_shows(&["f11"]);
+        assert_eq!(talk.tick(1.3, false), None);
+        assert!(!talk.on_talk_key(false).expect("changed").mic_open);
+    }
+
+    /// Another program can take the key for itself: Ringpad sees it, Windows never shows it.
+    #[test]
+    fn a_talk_key_windows_never_shows_as_down_still_talks() {
+        let (mut talk, _fake, _dir) = controller(talks_with_f11(MicModeSetting::PushToTalk));
+        talk.on_talk_key(true).expect("opens");
+        for tick in 1..100 {
+            assert_eq!(talk.tick(f64::from(tick), false), None);
+        }
+        assert!(talk.snapshot().mic_open);
+    }
+
+    #[test]
+    fn a_toggled_mic_stays_on_whatever_the_key_does() {
+        let (mut talk, fake, _dir) = controller(talks_with_f11(MicModeSetting::Toggle));
+        talk.on_talk_key(true).expect("opens");
+        fake.lock().expect("fake").down = vec!["f11".to_string()];
+        assert_eq!(talk.tick(1.0, false), None);
+        fake.lock().expect("fake").down.clear();
+        assert_eq!(talk.tick(1.1, false), None);
+        assert!(talk.snapshot().mic_open);
+        let next = talk.on_talk_key(true).expect("the next press counts");
+        assert!(!next.mic_open);
+    }
+
+    /// The person talks with the key the game listens to. Ringpad lets go of it after a clip.
+    #[test]
+    fn ringpad_letting_go_of_the_same_key_does_not_turn_the_mic_off() {
+        let mut settings = talks_with_f11(MicModeSetting::PushToTalk);
+        settings.press_talk_keys = PressTalkKeysSetting::Clips;
+        settings.game_talk_keys = vec!["f11".to_string()];
+        let (mut talk, fake, _dir) = controller(settings);
+        talk.before_clip(1.0);
+        fake.lock().expect("fake").down = vec!["f11".to_string()];
+        talk.on_talk_key(true).expect("opens");
+        talk.tick(1.1, true);
+        assert_eq!(talk.snapshot().holding, ["f11"]);
+        talk.tick(9.0, false);
+        assert!(talk.snapshot().holding.is_empty());
+        fake.lock().expect("fake").down.clear();
+        talk.tick(9.1, false);
+        assert!(talk.snapshot().mic_open, "the person still holds it");
+        talk.on_talk_key(false).expect("closes");
+        assert!(!talk.snapshot().mic_open);
+    }
+
+    #[test]
+    fn the_case_of_the_talk_key_does_not_matter() {
+        let mut settings = talks_with_f11(MicModeSetting::PushToTalk);
+        settings.hotkeys.talk = Some("F11".to_string());
+        let (mut talk, fake, _dir) = controller(settings.clone());
+        assert!(talk.is_talk_key("f11"));
+        talk.on_talk_key(true).expect("opens");
+        fake.lock().expect("fake").down = vec!["f11".to_string()];
+        talk.tick(1.0, false);
+        assert_eq!(talk.apply_settings(&settings), None, "nothing changed");
+        fake.lock().expect("fake").down.clear();
+        assert!(!talk.tick(1.1, false).expect("closes").mic_open);
     }
 }

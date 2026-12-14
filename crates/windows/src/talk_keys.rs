@@ -48,6 +48,8 @@ pub trait KeyOutput: Send {
     fn holding(&self) -> Vec<String>;
     /// Returns true for keys this output sent recently.
     fn recently_sent(&self, key: &str) -> bool;
+    /// Whether Windows shows a key as down now. `None` for a key it cannot be asked about.
+    fn is_down(&self, key: &str) -> Option<bool>;
 }
 
 /// Returns the OS output target for a Ringpad key name.

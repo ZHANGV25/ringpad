@@ -123,6 +123,10 @@ impl<D: Desktop> KeyOutput for KeyPresser<D> {
                 .get(key)
                 .is_some_and(|when| when.elapsed() <= RECENTLY_SENT)
     }
+
+    fn is_down(&self, key: &str) -> Option<bool> {
+        key_target(key).map(|target| self.desktop.is_down(target))
+    }
 }
 
 impl<D: Desktop> Drop for KeyPresser<D> {
@@ -375,6 +379,15 @@ mod tests {
         assert!(keys.holding().is_empty());
         assert!(keys.recently_sent("v"));
         assert_eq!(fake.lock().expect("fake").sent, [true, false]);
+    }
+
+    #[test]
+    fn knows_which_keys_windows_shows_as_down() {
+        let (mut keys, _fake) = presser();
+        assert_eq!(keys.is_down("v"), Some(false));
+        keys.hold(&v()).expect("hold");
+        assert_eq!(keys.is_down("v"), Some(true));
+        assert_eq!(keys.is_down("vk07"), None);
     }
 
     #[test]

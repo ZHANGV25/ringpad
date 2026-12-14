@@ -88,6 +88,12 @@ impl Talk {
         }
     }
 
+    /// True from a press of the talk key to its release.
+    #[must_use]
+    pub fn key_down(&self) -> bool {
+        self.talk_down
+    }
+
     /// Releases all talk state immediately.
     pub fn stop(&mut self) {
         self.rest();
