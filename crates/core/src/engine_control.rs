@@ -131,12 +131,22 @@ impl EngineHandle {
     /// Queues immediate send playback of `clip` (a pad or the test tone) without blocking.
     /// The loaded clip stays as it was, so Send and Save still use it afterwards.
     pub fn play_send_clip(&mut self, clip: Clip) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::PlaySend(clip))
+        self.push(EngineCommand::PlaySend(clip))?;
+        self.voices_cut();
+        Ok(())
+    }
+
+    /// Marks every pad voice as stopped at once, not when the audio thread gets to the command
+    /// that cuts them, so a press right after a stop starts the pad instead of "stopping" it.
+    fn voices_cut(&self) {
+        self.shared.voices_playing.store(0, Ordering::Release);
     }
 
     /// Queues replay of the mirrored send clip without blocking.
     pub fn replay_send_clip(&mut self) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::ReplaySend)
+        self.push(EngineCommand::ReplaySend)?;
+        self.voices_cut();
+        Ok(())
     }
 
     /// Queues headphones-only preview playback without blocking.
@@ -178,7 +188,9 @@ impl EngineHandle {
 
     /// Queues send-player stop without blocking.
     pub fn stop_send(&mut self) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::StopSend)
+        self.push(EngineCommand::StopSend)?;
+        self.voices_cut();
+        Ok(())
     }
 
     /// Queues preview-player stop without blocking.
@@ -188,7 +200,9 @@ impl EngineHandle {
 
     /// Queues stop for every player without blocking.
     pub fn stop_all(&mut self) -> Result<(), EngineCommandError> {
-        self.push(EngineCommand::StopAll)
+        self.push(EngineCommand::StopAll)?;
+        self.voices_cut();
+        Ok(())
     }
 
     /// Drops clips retired by the audio thread.

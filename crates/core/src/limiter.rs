@@ -60,7 +60,9 @@ impl Limiter {
             self.hold_left -= 1;
         } else {
             self.gain += (1.0 - self.gain) * self.release;
-            if self.gain > 0.999_9 {
+            // The last hundredth of a dB is taken in one step: so close to 1 the steps get smaller
+            // than an f32 can add, and the gain would stay a hair under 1 for good.
+            if self.gain > 0.999 {
                 self.gain = 1.0;
             }
         }
