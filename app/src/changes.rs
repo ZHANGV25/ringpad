@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use crate::command_support::{
     apply_autostart, apply_live_settings, lock_error, save_pad_metadata, string_error,
 };
-use crate::dto::TalkState;
+use crate::dto::{ShownSettings, TalkState};
 use crate::runtime::AppState;
 use crate::settings::{self, Settings};
 
@@ -88,14 +88,15 @@ pub struct Changed {
 }
 
 /// Applies a settings patch: on the disk, in the engine, for the talk keys and in Windows' startup
-/// list. Values a newer patch has set are left out. `report` tells the web view. All of it happens
-/// before another patch gets its turn, so every place ends at the same values. A restart of the
-/// audio takes longer and is left to the caller.
+/// list. Values a newer patch has set are left out. `report` tells the web view, with the settings
+/// numbered (see [`crate::readings`]). All of it happens before another patch gets its turn, so
+/// every place ends at the same values. A restart of the audio takes longer and is left to the
+/// caller.
 pub fn change_settings(
     state: &AppState,
     patch: Map<String, Value>,
     order: Order,
-    report: impl FnOnce(&Settings, Option<TalkState>),
+    report: impl FnOnce(&ShownSettings, Option<TalkState>),
 ) -> Result<Changed, String> {
     // Noted before the wait, so an older value that waits too is skipped. Only for a slider: any
     // other patch can be refused, and must not take a good one with it.
@@ -127,7 +128,7 @@ pub fn change_settings(
     {
         let mut talk = state.talk.lock().map_err(lock_error)?;
         let changed = talk.apply_settings(&next);
-        report(&next, changed);
+        report(&state.readings.settings(next.clone()), changed);
     }
     apply_autostart(&previous, &next)?;
     Ok(Changed {
@@ -273,7 +274,7 @@ mod tests {
                     volumes_set.fetch_add(usize::from(set), Ordering::Relaxed);
                 });
                 scope.spawn(move || {
-                    let report = |_: &Settings, _| {
+                    let report = |_: &ShownSettings, _| {
                         settings_saved.fetch_add(1, Ordering::Relaxed);
                     };
                     let value = patch(json!({ "sendVolume": value }));
@@ -328,7 +329,8 @@ mod tests {
     fn the_file_the_engine_and_the_web_view_end_at_the_same_value() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = state_in(dir.path());
-        let shown = Mutex::new(0.0);
+        // The window keeps the one with the highest number, whatever order they arrive in.
+        let shown = Mutex::new((0, 0.0));
         for round in 0..20_u64 {
             thread::scope(|scope| {
                 for count in 1..=8_u64 {
@@ -337,15 +339,18 @@ mod tests {
                         let order = sent(round * 8 + count);
                         let value =
                             patch(json!({ "sendVolume": count as f32 / 10.0, "theme": "dark" }));
-                        let report = |now: &Settings, _| {
-                            *shown.lock().expect("shown") = now.send_volume;
+                        let report = |now: &ShownSettings, _| {
+                            let mut shown = shown.lock().expect("shown");
+                            if now.number > shown.0 {
+                                *shown = (now.number, now.settings.send_volume);
+                            }
                         };
                         change_settings(state, value, order, report).expect("change");
                     });
                 }
             });
             let saved = settings::load(&state.paths.settings_json).expect("load");
-            let shown = *shown.lock().expect("shown");
+            let shown = shown.lock().expect("shown").1;
             assert_eq!([saved.send_volume, shown], [0.8; 2], "round {round}");
             let heard = heard_volume(&state);
             assert!((heard - 0.8).abs() < 1e-3, "round {round}: {heard}");

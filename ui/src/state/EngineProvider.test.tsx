@@ -1,4 +1,5 @@
 import { act, render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { FakeEngineApi } from '../engine/fakeApi'
 import type { Snapshot } from '../engine/types'
@@ -9,17 +10,25 @@ function Status() {
   return <p>{loaded ? status.kind : 'loading'}</p>
 }
 
+function Board() {
+  const { loaded, settings, pads, playback } = useEngine().state
+  if (!loaded || !settings) return <p>loading</p>
+  return (
+    <>
+      <p>{`grab ${settings.grabSeconds} s`}</p>
+      <p>{`pad 1: ${pads[0]?.name ?? 'empty'}`}</p>
+      <p>{playback.saveArmed ? 'save armed' : 'save off'}</p>
+    </>
+  )
+}
+
 /** The window asks for a snapshot, and the test decides when the answer gets there. */
-async function openWindow() {
+async function openWindow(shows: ReactNode = <Status />) {
   const api = new FakeEngineApi({ startTimers: false })
   const read = await api.getSnapshot()
   let answer: (snapshot: Snapshot) => void = () => undefined
   vi.spyOn(api, 'getSnapshot').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
-  render(
-    <EngineProvider api={api}>
-      <Status />
-    </EngineProvider>,
-  )
+  render(<EngineProvider api={api}>{shows}</EngineProvider>)
   return { api, arrive: (snapshot: Snapshot = read) => act(async () => answer(snapshot)) }
 }
 
@@ -39,5 +48,38 @@ describe('the status in the window', () => {
     act(() => api.simulateStatus({ kind: 'running', sourceLabel: 'your headphones' }))
     await arrive(await api.getSnapshot())
     expect(screen.getByText('running')).toBeTruthy()
+  })
+})
+
+describe('settings, pads and playback in the window', () => {
+  /** A change made while the window opens, so its event gets there before the snapshot. */
+  async function change(api: FakeEngineApi) {
+    await act(async () => {
+      await api.updateSettings({ patch: { grabSeconds: 9 } })
+      await api.importPad({ slot: 0, path: 'C:/Sounds/Horn.mp3' })
+      api.armSave()
+    })
+  }
+
+  function showsTheChange() {
+    expect(screen.getByText('grab 9 s')).toBeTruthy()
+    expect(screen.getByText('pad 1: Horn')).toBeTruthy()
+    expect(screen.getByText('save armed')).toBeTruthy()
+  }
+
+  it('stay the newest ones when the snapshot was read before them and arrives after them', async () => {
+    const { api, arrive } = await openWindow(<Board />)
+    await change(api)
+    await arrive()
+    showsTheChange()
+  })
+
+  it('come from the snapshot when that is the newer one', async () => {
+    const { api, arrive } = await openWindow(<Board />)
+    await change(api)
+    await arrive(await api.getSnapshot())
+    showsTheChange()
+    await act(async () => api.updateSettings({ patch: { grabSeconds: 4 } }))
+    expect(screen.getByText('grab 4 s')).toBeTruthy()
   })
 })

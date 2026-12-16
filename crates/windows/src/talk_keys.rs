@@ -53,6 +53,9 @@ pub trait KeyOutput: Send {
     /// Whether the keyboard is with something other than this desktop: the PC is locked, or a
     /// Windows password prompt or the screen saver is up. No key is seen or pressed here then.
     fn away(&self) -> bool;
+    /// Whether an administrator's window is in front and Ringpad is not one. Windows then tells
+    /// Ringpad of no key that goes down or up, and drops the presses and releases it sends.
+    fn guarded(&self) -> bool;
 }
 
 /// Returns the OS output target for a Ringpad key name.
@@ -244,6 +247,10 @@ impl KeyOutput for KeyPresser {
     }
 
     fn away(&self) -> bool {
+        false
+    }
+
+    fn guarded(&self) -> bool {
         false
     }
 }

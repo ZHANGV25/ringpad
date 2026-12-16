@@ -160,7 +160,7 @@ describe('main window', () => {
     act(() => api.simulateKey('escape'))
     escapeInPage()
     expect(screen.getByRole('dialog', { name: 'Pad 1' })).toBe(sheet)
-    expect((await api.getSnapshot()).pads[0]?.hotkey).toBe('f1')
+    expect((await api.getSnapshot()).pads.pads[0]?.hotkey).toBe('f1')
 
     // With no key being set, Escape closes the sheet as before.
     escapeInPage()

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS, makeEmptyPads, type Snapshot } from '../engine/types'
-import { engineReducer, initialEngineState } from './reducer'
+import { DEFAULT_SETTINGS, makeEmptyPads, type PadInfo, type Snapshot } from '../engine/types'
+import { engineReducer, initialEngineState, type EngineAction, type EngineState } from './reducer'
+
+const pad: PadInfo = { slot: 0, name: 'Horn', seconds: 1, volume: 0.8, hotkey: 'f1', mode: 'restart', muteMic: false, peaks: [] }
 
 function sampleSnapshot(): Snapshot {
   return {
@@ -8,11 +10,11 @@ function sampleSnapshot(): Snapshot {
     version: '1',
     backend: 'test',
     status: { number: 1, kind: 'running', sourceLabel: 'Discord' },
-    settings: { ...DEFAULT_SETTINGS, firstRunDone: true },
+    settings: { ...DEFAULT_SETTINGS, firstRunDone: true, number: 2 },
     devices: [],
     clip: null,
-    pads: makeEmptyPads(),
-    playback: { sending: false, previewing: false, saveArmed: false },
+    pads: { number: 3, pads: makeEmptyPads() },
+    playback: { number: 4, sending: false, previewing: false, saveArmed: false },
     virtualCaptureHint: null,
     talk: { micOpen: true, holding: [], blocked: null },
   }
@@ -40,15 +42,38 @@ describe('engineReducer', () => {
     expect(engineReducer(show([2]), { type: 'snapshot', snapshot: newer }).status).toEqual(shown(3))
   })
 
+  it('never lets older settings, pads or playback replace newer ones', () => {
+    const settings = (number: number) => ({ ...DEFAULT_SETTINGS, grabSeconds: number, number })
+    const pads = (number: number) => ({ number, pads: makeEmptyPads().map((_, slot) => (slot === 0 ? { ...pad, seconds: number } : null)) })
+    const playback = (number: number) => ({ number, sending: number % 2 === 1, previewing: false, saveArmed: false })
+    const actions = (number: number): EngineAction[] => [
+      { type: 'settings', settings: settings(number) },
+      { type: 'pads', pads: pads(number) },
+      { type: 'playback', playback: playback(number) },
+    ]
+    const shown = (state: EngineState) => ({ settings: state.settings, pads: state.pads, playback: state.playback })
+    const show = (numbers: number[], from = initialEngineState) =>
+      numbers.flatMap(actions).reduce(engineReducer, from)
+    const expected = (number: number) => ({ settings: settings(number), pads: pads(number).pads, playback: playback(number) })
+    expect(shown(show([5, 7, 6]))).toEqual(expected(7))
+
+    const snapshot = { ...sampleSnapshot(), settings: settings(6), pads: pads(6), playback: playback(6) }
+    const late = engineReducer(show([7]), { type: 'snapshot', snapshot })
+    expect(late).toMatchObject({ loaded: true, backend: 'test', padsNumber: 7 })
+    expect(shown(late)).toEqual(expected(7))
+    const newer = { ...snapshot, settings: settings(8), pads: pads(8), playback: playback(8) }
+    expect(shown(engineReducer(show([7]), { type: 'snapshot', snapshot: newer }))).toEqual(expected(8))
+  })
+
   it('handles every event action immutably', () => {
     const loaded = engineReducer(initialEngineState, { type: 'snapshot', snapshot: sampleSnapshot() })
     const actions = [
       { type: 'status' as const, status: { number: 2, kind: 'stopped' as const, reason: 'Paused' } },
-      { type: 'settings' as const, settings: { ...DEFAULT_SETTINGS, theme: 'dark' as const } },
+      { type: 'settings' as const, settings: { ...DEFAULT_SETTINGS, theme: 'dark' as const, number: 5 } },
       { type: 'devices' as const, devices: [{ id: 'd', name: 'D', direction: 'output' as const, isDefault: true, virtualCable: null }] },
       { type: 'clip' as const, clip: { id: 'c', seconds: 2, peaks: [0.1], savedPath: null } },
-      { type: 'pads' as const, pads: makeEmptyPads() },
-      { type: 'playback' as const, playback: { sending: true, previewing: false, saveArmed: false } },
+      { type: 'pads' as const, pads: { number: 6, pads: makeEmptyPads() } },
+      { type: 'playback' as const, playback: { number: 7, sending: true, previewing: false, saveArmed: false } },
       { type: 'talk' as const, talk: { micOpen: false, holding: ['v'], blocked: null } },
       { type: 'error' as const, id: 1, message: 'Nope' },
     ]

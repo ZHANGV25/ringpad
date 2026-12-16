@@ -154,6 +154,10 @@ impl<D: Desktop> KeyOutput for KeyPresser<D> {
     fn away(&self) -> bool {
         self.desktop.away()
     }
+
+    fn guarded(&self) -> bool {
+        self.desktop.guarded_app().is_some()
+    }
 }
 
 impl<D: Desktop> Drop for KeyPresser<D> {
@@ -484,7 +488,9 @@ mod tests {
     #[test]
     fn an_administrator_app_in_front_blocks_the_press_and_is_named() {
         let (mut keys, fake) = presser();
+        assert!(!keys.guarded());
         fake.lock().expect("fake").guarded_app = Some("Game.exe".to_string());
+        assert!(keys.guarded());
         let Err(TalkKeyError::Blocked(reason)) = keys.hold(&v()) else {
             panic!("the press was not blocked");
         };

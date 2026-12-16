@@ -20,7 +20,7 @@ async function playing(api: FakeEngineApi): Promise<number[]> {
 describe('fake engine play modes', () => {
   it('gives every pad the restart mode, one sound at a time', async () => {
     const api = await board()
-    expect((await api.getSnapshot()).pads.slice(0, 3).map((pad) => pad?.mode)).toEqual(['restart', 'restart', 'restart'])
+    expect((await api.getSnapshot()).pads.pads.slice(0, 3).map((pad) => pad?.mode)).toEqual(['restart', 'restart', 'restart'])
     await api.playPad({ slot: 0 })
     await api.playPad({ slot: 1 })
     expect(await playing(api)).toEqual([1])
@@ -135,7 +135,7 @@ describe('fake engine play modes', () => {
     await api.updateSettings({ patch: { grabSeconds: 9 } })
     await api.grabClip()
     expect(await api.saveClipToPad({ slot: 1 })).toMatchObject({ ...kept, seconds: 9 })
-    expect((await api.getSnapshot()).pads[1]).toMatchObject({ ...kept, seconds: 9 })
+    expect((await api.getSnapshot()).pads.pads[1]).toMatchObject({ ...kept, seconds: 9 })
     expect(await api.importPad({ slot: 1, path: 'C:/Sounds/horn.mp3' })).toMatchObject({ ...kept, seconds: 2.8 })
 
     // A cleared pad starts fresh.

@@ -42,7 +42,9 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 
 `Playback`: `sending`, `previewing`, `saveArmed`, `pad` (a 0-based pad being sent, or `null` when the clip is or nothing is), `padsPlaying` (eight booleans by slot: every pad sounding now, several when pads overlap). While the clip is going out `pad` is `null` even if pads play over it.
 
-`Snapshot`: page, version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk. `page` is the number of the page that asked; see `order` under `set_pad_volume`. `status` is a `ShownStatus`.
+`ShownSettings`, `ShownPlayback`: `Settings` or `Playback` with a `number` next to the rest. `ShownPads`: `{ number, pads }`, with `pads` as `(PadInfo | null)[]`. The number goes up with each reading of any of the three, taken under the lock the value is read under. A snapshot can arrive after the event of a newer reading, so the UI keeps the one with the higher number of each, as it does for the status.
+
+`Snapshot`: page, version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk. `page` is the number of the page that asked; see `order` under `set_pad_volume`. `status` is a `ShownStatus`; `settings`, `pads` and `playback` are a `ShownSettings`, `ShownPads` and `ShownPlayback`.
 
 `CableInstall`: `installed | declined | needsRestart`.
 
@@ -68,7 +70,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `order` is `{ page, count }`: `page` is the number from the page's snapshot, which grows each time a page opens, and `count` grows with every `set_pad_volume` and `update_settings` the page sends. Commands run side by side, so a later one can arrive first, also one from a window that was opened again; the backend keeps the newest value of each pad volume and each setting (`app/src/changes.rs`). The UI sends every change at once and never holds one back, because what waits in the web view is lost when the window closes. While a slider is dragged the backend skips the values that a newer one overtook.
 - `set_pad_mute_mic({ slot, muteMic }) -> PadInfo`: also takes effect for the pad while it sounds.
 - `clear_pad({ slot })`
-- `begin_key_capture()`
+- `begin_key_capture()`: the next key pressed goes to `key-captured` instead of what it is bound to, until `cancel_key_capture()` or the window closes.
 - `cancel_key_capture()`
 - `play_test_tone()`
 - `open_external({ url })`
@@ -82,10 +84,10 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `meters: Meters`
 - `live: { peaks: number[] }`
 - `clip: ClipInfo`
-- `pads: (PadInfo | null)[]`
-- `playback: Playback`
+- `pads: ShownPads`
+- `playback: ShownPlayback`
 - `devices: DeviceInfo[]`
-- `settings: Settings`
+- `settings: ShownSettings`
 - `key-captured: { key }`
 - `error: { message }`
 - `talk: TalkState`, sent whenever it changes.

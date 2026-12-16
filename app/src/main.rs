@@ -13,6 +13,7 @@ mod pads_store;
 mod paths;
 mod play;
 mod pump;
+mod readings;
 mod retention;
 mod runtime;
 mod settings;

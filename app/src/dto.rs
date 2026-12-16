@@ -178,6 +178,35 @@ pub struct ShownStatus {
     pub status: EngineStatus,
 }
 
+/// Settings on their way to the window, numbered as [`crate::readings`] says.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShownSettings {
+    /// Higher on a later reading.
+    pub number: u64,
+    /// What is shown.
+    #[serde(flatten)]
+    pub settings: Settings,
+}
+
+/// The pads on their way to the window, numbered as [`crate::readings`] says.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShownPads {
+    /// Higher on a later reading.
+    pub number: u64,
+    /// Pads by zero-based slot.
+    pub pads: Vec<Option<PadInfo>>,
+}
+
+/// Playback on its way to the window, numbered as [`crate::readings`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ShownPlayback {
+    /// Higher on a later reading.
+    pub number: u64,
+    /// What is shown.
+    #[serde(flatten)]
+    pub playback: Playback,
+}
+
 /// Snapshot returned at UI startup.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,15 +220,15 @@ pub struct Snapshot {
     /// Current audio status.
     pub status: ShownStatus,
     /// Current settings.
-    pub settings: Settings,
+    pub settings: ShownSettings,
     /// Audio devices.
     pub devices: Vec<DeviceInfo>,
     /// Current clip.
     pub clip: Option<ClipInfo>,
     /// Pads by zero-based slot.
-    pub pads: Vec<Option<PadInfo>>,
+    pub pads: ShownPads,
     /// Playback state.
-    pub playback: Playback,
+    pub playback: ShownPlayback,
     /// Virtual capture-side device hint.
     pub virtual_capture_hint: Option<String>,
     /// Current talk state.
@@ -382,5 +411,38 @@ mod tests {
             serde_json::to_value(&shown).expect("json"),
             serde_json::json!({ "number": 3, "kind": "running", "sourceLabel": "Discord" })
         );
+    }
+
+    #[test]
+    fn shown_settings_pads_and_playback_have_their_number_next_to_them() {
+        let json = |value: serde_json::Value, key: &str| value[key].clone();
+        let settings = ShownSettings {
+            number: 4,
+            settings: Settings::default(),
+        };
+        let settings = serde_json::to_value(&settings).expect("json");
+        assert_eq!(json(settings.clone(), "number"), 4);
+        assert_eq!(json(settings, "grabSeconds"), 5.0);
+        let pads = ShownPads {
+            number: 5,
+            pads: vec![None; PAD_COUNT],
+        };
+        let pads = serde_json::to_value(&pads).expect("json");
+        assert_eq!(json(pads.clone(), "number"), 5);
+        assert_eq!(json(pads, "pads").as_array().map(Vec::len), Some(PAD_COUNT));
+        let playback = ShownPlayback {
+            number: 6,
+            playback: Playback {
+                sending: true,
+                previewing: false,
+                save_armed: false,
+                pad: Some(2),
+                pads_playing: [false; PAD_COUNT],
+            },
+        };
+        let playback = serde_json::to_value(playback).expect("json");
+        assert_eq!(json(playback.clone(), "number"), 6);
+        assert_eq!(json(playback.clone(), "sending"), true);
+        assert_eq!(json(playback, "pad"), 2);
     }
 }

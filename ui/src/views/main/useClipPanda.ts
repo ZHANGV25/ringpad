@@ -92,7 +92,7 @@ function useMoments(): { moment: PandaMood | null; cue: PandaCue | null } {
       timer.current = window.setTimeout(() => setMoment(null), ms)
     }
     const offClip = api.onClip(() => show('happy', HAPPY_MS, 'hop'))
-    const offPads = api.onPads((next) => {
+    const offPads = api.onPads(({ pads: next }) => {
       const gained = gainedSound(pads.current, next)
       pads.current = next
       if (gained) show('celebrate', CELEBRATE_MS, null)

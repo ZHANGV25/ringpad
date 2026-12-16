@@ -29,7 +29,7 @@ describe('the mic switch in the pad sheet', () => {
     fireEvent.click(toggle)
     expect(setMute).toHaveBeenLastCalledWith({ slot: 0, muteMic: true })
     await waitFor(() => expect(toggle.checked).toBe(true))
-    expect((await api.getSnapshot()).pads.slice(0, 2).map((pad) => pad?.muteMic)).toEqual([true, false])
+    expect((await api.getSnapshot()).pads.pads.slice(0, 2).map((pad) => pad?.muteMic)).toEqual([true, false])
     fireEvent.click(toggle)
     expect(setMute).toHaveBeenLastCalledWith({ slot: 0, muteMic: false })
     await waitFor(() => expect(toggle.checked).toBe(false))

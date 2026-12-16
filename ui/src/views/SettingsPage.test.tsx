@@ -321,7 +321,7 @@ describe('keys tab', () => {
     await waitFor(async () => {
       const snapshot = await api.getSnapshot()
       expect(snapshot.settings.hotkeys.grab).toBeNull()
-      expect(snapshot.pads[0]?.hotkey).toBe('f8')
+      expect(snapshot.pads.pads[0]?.hotkey).toBe('f8')
     })
 
     fireEvent.click(within(row('Save to pad')).getByRole('button', { name: 'Change' }))
@@ -331,7 +331,7 @@ describe('keys tab', () => {
     await waitFor(async () => {
       const snapshot = await api.getSnapshot()
       expect(snapshot.settings.hotkeys.save).toBe('f2')
-      expect(snapshot.pads[1]?.hotkey).toBeNull()
+      expect(snapshot.pads.pads[1]?.hotkey).toBeNull()
     })
   })
 

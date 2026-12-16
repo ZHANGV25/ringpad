@@ -42,7 +42,7 @@ export async function updateEngineSettings(page: Page, patch: SettingsPatch): Pr
 }
 
 export async function enginePads(page: Page): Promise<Array<PadInfo | null>> {
-  return (await fakeEngine(page)).evaluate(async (fake) => (await fake.getSnapshot()).pads)
+  return (await fakeEngine(page)).evaluate(async (fake) => (await fake.getSnapshot()).pads.pads)
 }
 
 export async function engineDevices(page: Page): Promise<DeviceInfo[]> {

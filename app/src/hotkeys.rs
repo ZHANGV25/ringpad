@@ -353,6 +353,15 @@ mod tests {
         assert_eq!(desk.key("f3", true), Some(Press::Action(Action::Pad(3))));
     }
 
+    /// Settings waited for a key when the window was closed, and its page went without a word.
+    #[test]
+    fn closing_the_window_ends_the_wait_for_a_key() {
+        let desk = Desk::new(MicModeSetting::PushToTalk);
+        desk.state.key_capture.store(true, Ordering::Release);
+        crate::window_state::closed(&desk.state);
+        assert_eq!(desk.key("f3", true), Some(Press::Action(Action::Pad(3))));
+    }
+
     #[test]
     fn a_talk_key_pressed_for_settings_does_not_talk() {
         for mode in [MicModeSetting::PushToTalk, MicModeSetting::Toggle] {
