@@ -20,14 +20,21 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
             let awake = !window.is_minimized().unwrap_or(false);
             set_awake(window, awake);
         }
-        // A window built again later starts awake.
         WindowEvent::Destroyed => {
             if let Some(state) = window.try_state::<AppState>() {
-                state.window_awake.store(true, Ordering::Release);
+                closed(&state);
             }
         }
         _ => {}
     }
+}
+
+/// The window is gone, and its page with it. A window built again later starts awake. Settings may
+/// have waited for a key: the page had no chance to call that off, and the next key someone presses
+/// is for what it is bound to.
+pub fn closed(state: &AppState) {
+    state.window_awake.store(true, Ordering::Release);
+    state.key_capture.store(false, Ordering::Release);
 }
 
 fn set_awake<R: Runtime>(window: &Window<R>, awake: bool) {
