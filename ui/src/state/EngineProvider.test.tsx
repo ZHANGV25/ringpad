@@ -1,8 +1,8 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { FakeEngineApi } from '../engine/fakeApi'
-import { DEFAULT_HOTKEYS, type Snapshot } from '../engine/types'
+import { DEFAULT_HOTKEYS, type DeviceInfo, type Snapshot } from '../engine/types'
 import { EngineProvider, useEngine } from './EngineProvider'
 
 type FakeOptions = ConstructorParameters<typeof FakeEngineApi>[0]
@@ -22,6 +22,23 @@ function Clip() {
   const { loaded, clip } = useEngine().state
   if (!loaded) return <p>loading</p>
   return <p>{clip ? `clip of ${clip.seconds} s` : 'no clip'}</p>
+}
+
+function Devices() {
+  const { api, state } = useEngine()
+  if (!state.loaded) return <p>loading</p>
+  return (
+    <>
+      <p>{`devices: ${state.devices.map((device) => device.name).join(', ')}`}</p>
+      <button type="button" onClick={() => void api.listDevices()}>
+        Check again
+      </button>
+    </>
+  )
+}
+
+function output(name: string): DeviceInfo {
+  return { id: name.toLowerCase(), name, direction: 'output', isDefault: true, virtualCable: null }
 }
 
 function Board() {
@@ -103,6 +120,35 @@ describe('the clip in the window', () => {
       await api.grabClip()
     })
     expect(screen.getByText('clip of 9 s')).toBeTruthy()
+  })
+})
+
+describe('the devices in the window', () => {
+  it('stay the newest ones when the snapshot was read before them and arrives after them', async () => {
+    const { api, arrive } = await openWindow(<Devices />)
+    act(() => api.simulateDevices([output('Headset')]))
+    await arrive()
+    expect(screen.getByText('devices: Headset')).toBeTruthy()
+  })
+
+  it('come from the snapshot when that is the newer one', async () => {
+    const { api, arrive } = await openWindow(<Devices />)
+    act(() => api.simulateDevices([output('Headset')]))
+    await arrive(await api.getSnapshot())
+    expect(screen.getByText('devices: Headset')).toBeTruthy()
+    act(() => api.simulateDevices([output('Speakers')]))
+    expect(screen.getByText('devices: Speakers')).toBeTruthy()
+  })
+
+  it('stay the newest ones when a listing answers after a newer change', async () => {
+    const { api, arrive } = await openWindow(<Devices />)
+    await arrive()
+    let answer: (devices: DeviceInfo[]) => void = () => undefined
+    vi.spyOn(api, 'listDevices').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    act(() => api.simulateDevices([output('Speakers')]))
+    await act(async () => answer([output('Headset')]))
+    expect(screen.getByText('devices: Speakers')).toBeTruthy()
   })
 })
 

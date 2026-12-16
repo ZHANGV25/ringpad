@@ -7,8 +7,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::dto::{
-    self, ClipInfo, PadInfo, Playback, ShownClip, ShownPads, ShownPlayback, ShownStatus, ShownTalk,
-    TalkState,
+    self, ClipInfo, PadInfo, Playback, ShownClip, ShownDevices, ShownPads, ShownPlayback,
+    ShownStatus, ShownTalk, TalkState,
 };
 use crate::runtime::AppState;
 use crate::settings;
@@ -263,6 +263,24 @@ pub fn on_devices_changed(app: &AppHandle, state: &AppState) {
     if restarted.is_some() {
         show_status(state, |status| emit_status(app, status));
         emit_playback(app, state);
+    }
+}
+
+/// Windows' devices as they are now, numbered for the window (see [`crate::readings`]), with the
+/// list as read.
+pub fn read_devices(
+    state: &AppState,
+) -> Result<(ShownDevices, Vec<ringpad_windows::DeviceInfo>), String> {
+    let list = || ringpad_windows::devices::list_devices().map_err(string_error);
+    state.readings.devices(list)
+}
+
+/// Reads Windows' devices and tells the window. A list read earlier, such as the device watcher's,
+/// can be older than one a command read since, so it is read again here, in turn.
+pub fn emit_devices(app: &AppHandle, state: &AppState) {
+    match read_devices(state) {
+        Ok((devices, _)) => emit(app, "devices", devices),
+        Err(error) => log::warn!("listing devices failed: {error}"),
     }
 }
 

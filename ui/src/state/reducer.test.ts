@@ -11,7 +11,7 @@ function sampleSnapshot(): Snapshot {
     backend: 'test',
     status: { number: 1, kind: 'running', sourceLabel: 'Discord' },
     settings: { ...DEFAULT_SETTINGS, firstRunDone: true, number: 2 },
-    devices: [],
+    devices: { number: 7, devices: [] },
     clip: { number: 6, clip: null },
     pads: { number: 3, pads: makeEmptyPads() },
     playback: { number: 4, sending: false, previewing: false, saveArmed: false },
@@ -92,12 +92,27 @@ describe('engineReducer', () => {
     expect(engineReducer(show([7]), { type: 'snapshot', snapshot: newer }).clip).toEqual(clip(8).clip)
   })
 
+  it('never lets an older device list replace a newer one', () => {
+    const devices = (number: number) => ({
+      number,
+      devices: [{ id: `d${number}`, name: `Device ${number}`, direction: 'output' as const, isDefault: true, virtualCable: null }],
+    })
+    const show = (numbers: number[], from = initialEngineState) =>
+      numbers.reduce((state, number) => engineReducer(state, { type: 'devices', devices: devices(number) }), from)
+    expect(show([5, 7, 6]).devices).toEqual(devices(7).devices)
+
+    const older = { ...sampleSnapshot(), devices: devices(6) }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot: older }).devices).toEqual(devices(7).devices)
+    const newer = { ...sampleSnapshot(), devices: devices(8) }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot: newer }).devices).toEqual(devices(8).devices)
+  })
+
   it('handles every event action immutably', () => {
     const loaded = engineReducer(initialEngineState, { type: 'snapshot', snapshot: sampleSnapshot() })
     const actions = [
       { type: 'status' as const, status: { number: 2, kind: 'stopped' as const, reason: 'Paused' } },
       { type: 'settings' as const, settings: { ...DEFAULT_SETTINGS, theme: 'dark' as const, number: 5 } },
-      { type: 'devices' as const, devices: [{ id: 'd', name: 'D', direction: 'output' as const, isDefault: true, virtualCable: null }] },
+      { type: 'devices' as const, devices: { number: 10, devices: [{ id: 'd', name: 'D', direction: 'output' as const, isDefault: true, virtualCable: null }] } },
       { type: 'clip' as const, clip: { number: 9, clip: { id: 'c', seconds: 2, peaks: [0.1], savedPath: null } } },
       { type: 'pads' as const, pads: { number: 6, pads: makeEmptyPads() } },
       { type: 'playback' as const, playback: { number: 7, sending: true, previewing: false, saveArmed: false } },

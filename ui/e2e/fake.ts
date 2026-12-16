@@ -46,7 +46,7 @@ export async function enginePads(page: Page): Promise<Array<PadInfo | null>> {
 }
 
 export async function engineDevices(page: Page): Promise<DeviceInfo[]> {
-  return (await fakeEngine(page)).evaluate(async (fake) => (await fake.getSnapshot()).devices)
+  return (await fakeEngine(page)).evaluate(async (fake) => (await fake.getSnapshot()).devices.devices)
 }
 
 /** Windows' device list changes to `devices`; `silent` keeps the UI from hearing until it asks. */

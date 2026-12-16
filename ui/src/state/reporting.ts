@@ -1,16 +1,15 @@
 import type { EngineApi } from '../engine/api'
-import type { DeviceInfo } from '../engine/types'
 
 type Report = (message: string) => void
-type OnDevices = (devices: DeviceInfo[]) => void
 
 /**
  * Wraps every command so a failure shows a notice instead of disappearing.
  * A failed command reports its message and its promise never settles, so
  * follow-up steps (closing a menu, finishing setup) do not run after an error.
- * Listing devices also refreshes the device list in state.
+ * Listing devices also sends the numbered `devices` event, which refreshes the
+ * device list in state; the list it answers with has no number, so it stays out.
  */
-export function withReporting(api: EngineApi, report: Report, onDevices: OnDevices): EngineApi {
+export function withReporting(api: EngineApi, report: Report): EngineApi {
   const guard = <T>(run: () => Promise<T>): Promise<T> =>
     run().catch((error: unknown) => {
       report(error instanceof Error ? error.message : String(error))
@@ -32,13 +31,7 @@ export function withReporting(api: EngineApi, report: Report, onDevices: OnDevic
     onFileDrop: (handler) => api.onFileDrop(handler),
     dispose: () => api.dispose?.(),
     getSnapshot: () => guard(() => api.getSnapshot()),
-    listDevices: () =>
-      guard(() =>
-        api.listDevices().then((devices) => {
-          onDevices(devices)
-          return devices
-        }),
-      ),
+    listDevices: () => guard(() => api.listDevices()),
     listAudioApps: () => guard(() => api.listAudioApps()),
     updateSettings: (args) => guard(() => api.updateSettings(args)),
     grabClip: () => guard(() => api.grabClip()),

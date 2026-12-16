@@ -204,7 +204,7 @@ describe('fake engine', () => {
     const devices = vi.fn()
     api.onDevices(devices)
     api.simulateDevices([{ id: 'speakers', name: 'Speakers', direction: 'output', isDefault: true, virtualCable: null }])
-    expect(devices.mock.lastCall?.[0].map((device: { id: string }) => device.id)).toEqual(['speakers'])
+    expect(devices.mock.lastCall?.[0].devices.map((device: { id: string }) => device.id)).toEqual(['speakers'])
     expect((await api.listDevices()).map((device) => device.id)).toEqual(['speakers'])
     const calls = devices.mock.calls.length
     api.simulateDevices([], { silent: true })

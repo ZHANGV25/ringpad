@@ -5,8 +5,7 @@ import { withReporting } from './reporting'
 function setup() {
   const fake = createFakeApi({ startTimers: false })
   const report = vi.fn()
-  const onDevices = vi.fn()
-  return { fake, report, onDevices, api: withReporting(fake, report, onDevices) }
+  return { fake, report, api: withReporting(fake, report) }
 }
 
 async function settle(): Promise<void> {
@@ -40,10 +39,12 @@ describe('withReporting', () => {
     expect(report).toHaveBeenCalledWith('404')
   })
 
-  it('updates the device list whenever devices are listed', async () => {
-    const { api, onDevices } = setup()
+  it('lists devices through the engine, which sends them numbered', async () => {
+    const { api } = setup()
+    const sent = vi.fn()
+    api.onDevices(sent)
     const devices = await api.listDevices()
-    expect(onDevices).toHaveBeenCalledWith(devices)
+    expect(sent.mock.lastCall?.[0]).toEqual({ number: expect.any(Number), devices })
   })
 
   it('forwards every command to the engine', async () => {

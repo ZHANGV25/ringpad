@@ -33,24 +33,25 @@ pub(crate) use crate::command_support::{
 /// Returns a complete UI snapshot.
 #[tauri::command]
 pub async fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
-    let devices = ringpad_windows::devices::list_devices().map_err(string_error)?;
-    read_snapshot(&state, devices)
+    read_snapshot(&state, || {
+        ringpad_windows::devices::list_devices().map_err(string_error)
+    })
 }
 
-/// Everything the window shows, with these devices. Settings, pads, playback, the talk state and the
-/// clip are numbered as they are read, so the window can tell them from the older ones of an event
-/// that comes later.
+/// Everything the window shows, with the devices `list_devices` reads. Each part is numbered as it
+/// is read (see [`crate::readings`]), so the window can tell it from the older one of an event that
+/// comes later.
 fn read_snapshot(
     state: &AppState,
-    devices_raw: Vec<ringpad_windows::DeviceInfo>,
+    list_devices: impl FnOnce() -> Result<Vec<ringpad_windows::DeviceInfo>, String>,
 ) -> Result<Snapshot, String> {
+    let (devices, devices_raw) = state.readings.devices(list_devices)?;
     let settings = {
         let settings = state.settings.lock().map_err(lock_error)?;
         state.readings.settings(settings.clone())
     };
     let virtual_capture_hint =
         virtual_capture_hint(&devices_raw, settings.settings.virtual_output.as_deref());
-    let devices = devices_raw.into_iter().map(DeviceInfo::from).collect();
     let status = state.status.lock().map_err(lock_error)?.clone();
     let pads = command_support::read_pads(state)?;
     let playback = command_support::read_playback(state)?;
@@ -70,19 +71,15 @@ fn read_snapshot(
     })
 }
 
-/// Lists audio devices.
+/// Lists audio devices, and tells the window of them too.
 #[tauri::command]
 pub async fn list_devices(
     app: AppHandle,
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
 ) -> Result<Vec<DeviceInfo>, String> {
-    let devices: Vec<_> = ringpad_windows::devices::list_devices()
-        .map_err(string_error)?
-        .into_iter()
-        .map(DeviceInfo::from)
-        .collect();
+    let (devices, _) = command_support::read_devices(&state)?;
     emit(&app, "devices", devices.clone());
-    Ok(devices)
+    Ok(devices.devices)
 }
 
 /// Lists apps with audio sessions.
@@ -527,7 +524,7 @@ mod tests {
     fn a_snapshot_is_numbered_against_the_events_around_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = state_in(dir.path());
-        let before = read_snapshot(&state, Vec::new()).expect("snapshot");
+        let before = read_snapshot(&state, no_devices).expect("snapshot");
         assert!(before.talk.talk.mic_open);
         // Push-to-talk with no key yet: the mic goes off.
         let patch = serde_json::json!({ "grabSeconds": 9.0, "micMode": "pushToTalk" });
@@ -547,8 +544,10 @@ mod tests {
         assert_eq!(before.clip.clip, None);
         let clip = command_support::keep_clip(&state, clip_info("clip-1")).expect("clip");
         assert!(clip.number > before.clip.number);
+        let (devices, _) = state.readings.devices(no_devices).expect("devices");
+        assert!(devices.number > before.devices.number);
 
-        let after = read_snapshot(&state, Vec::new()).expect("snapshot");
+        let after = read_snapshot(&state, no_devices).expect("snapshot");
         assert_eq!(after.settings.settings.grab_seconds, 9.0);
         assert!(after.settings.number > told.number);
         assert!(!after.talk.talk.mic_open);
@@ -557,6 +556,11 @@ mod tests {
         assert!(after.playback.number > playback.number);
         assert_eq!(after.clip.clip, clip.clip);
         assert!(after.clip.number > clip.number);
+        assert!(after.devices.number > devices.number);
+    }
+
+    fn no_devices() -> Result<Vec<ringpad_windows::DeviceInfo>, String> {
+        Ok(Vec::new())
     }
 
     /// Two clips grabbed at once: the one kept last has the higher number, whichever was told

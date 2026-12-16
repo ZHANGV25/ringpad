@@ -217,6 +217,15 @@ pub struct ShownTalk {
     pub talk: TalkState,
 }
 
+/// Windows' audio devices on their way to the window, numbered as [`crate::readings`] says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShownDevices {
+    /// Higher on a later reading.
+    pub number: u64,
+    /// Every active device.
+    pub devices: Vec<DeviceInfo>,
+}
+
 /// The last clip grabbed on its way to the window, numbered as [`crate::readings`] says. `None`
 /// before the first.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -242,7 +251,7 @@ pub struct Snapshot {
     /// Current settings.
     pub settings: ShownSettings,
     /// Audio devices.
-    pub devices: Vec<DeviceInfo>,
+    pub devices: ShownDevices,
     /// Current clip.
     pub clip: ShownClip,
     /// Pads by zero-based slot.
@@ -479,6 +488,33 @@ mod tests {
         assert_eq!(
             serde_json::to_value(talk).expect("json"),
             serde_json::json!({ "number": 7, "micOpen": false, "holding": ["v"], "blocked": null })
+        );
+    }
+
+    #[test]
+    fn the_shown_devices_have_their_number_next_to_them() {
+        let devices = ShownDevices {
+            number: 10,
+            devices: vec![DeviceInfo {
+                id: "speakers".to_string(),
+                name: "Speakers".to_string(),
+                direction: "output",
+                is_default: true,
+                virtual_cable: None,
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(devices).expect("json"),
+            serde_json::json!({
+                "number": 10,
+                "devices": [{
+                    "id": "speakers",
+                    "name": "Speakers",
+                    "direction": "output",
+                    "isDefault": true,
+                    "virtualCable": null
+                }]
+            })
         );
     }
 

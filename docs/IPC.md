@@ -42,16 +42,16 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 
 `Playback`: `sending`, `previewing`, `saveArmed`, `pad` (a 0-based pad being sent, or `null` when the clip is or nothing is), `padsPlaying` (eight booleans by slot: every pad sounding now, several when pads overlap). While the clip is going out `pad` is `null` even if pads play over it.
 
-`ShownSettings`, `ShownPlayback`, `ShownTalk`: `Settings`, `Playback` or `TalkState` with a `number` next to the rest. `ShownPads`: `{ number, pads }`, with `pads` as `(PadInfo | null)[]`. `ShownClip`: `{ number, clip }`, with `clip` as the last `ClipInfo` grabbed, or `null` before the first. The number goes up with each reading of any of them, taken under the lock the value is read under. A snapshot can arrive after the event of a newer reading, so the UI keeps the one with the higher number of each, as it does for the status.
+`ShownSettings`, `ShownPlayback`, `ShownTalk`: `Settings`, `Playback` or `TalkState` with a `number` next to the rest. `ShownPads`: `{ number, pads }`, with `pads` as `(PadInfo | null)[]`. `ShownClip`: `{ number, clip }`, with `clip` as the last `ClipInfo` grabbed, or `null` before the first. `ShownDevices`: `{ number, devices }`, with `devices` as `DeviceInfo[]`; readers of Windows' device list take turns, so a later reading has the higher number. The number goes up with each reading of any of them, taken under the lock the value is read under. A snapshot can arrive after the event of a newer reading, so the UI keeps the one with the higher number of each, as it does for the status.
 
-`Snapshot`: page, version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk. `page` is the number of the page that asked; see `order` under `set_pad_volume`. `status` is a `ShownStatus`; `settings`, `pads`, `playback`, `talk` and `clip` are a `ShownSettings`, `ShownPads`, `ShownPlayback`, `ShownTalk` and `ShownClip`.
+`Snapshot`: page, version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk. `page` is the number of the page that asked; see `order` under `set_pad_volume`. `status` is a `ShownStatus`; `settings`, `pads`, `playback`, `talk`, `clip` and `devices` are a `ShownSettings`, `ShownPads`, `ShownPlayback`, `ShownTalk`, `ShownClip` and `ShownDevices`.
 
 `CableInstall`: `installed | declined | needsRestart`.
 
 ## Commands
 
 - `get_snapshot() -> Snapshot`
-- `list_devices() -> DeviceInfo[]`
+- `list_devices() -> DeviceInfo[]`: also emits `devices`, numbered. The UI takes the list from that event, not from the answer, which has no number.
 - `list_audio_apps() -> AudioApp[]`
 - `mic_users() -> MicUser[]`: apps recording from any microphone right now, from each input endpoint's active audio sessions. `MicUser`: `{ pid, exe, name, mic, ringpad }`; `mic` is the microphone's name and `ringpad` is true when it is Ringpad's (the recording side of the virtual cable Ringpad plays into, such as CABLE Output). Discord records in a call or on its Voice & Video page; games record with voice chat on. Setup uses it to tick off "Discord can hear Ringpad", or to say which other mic Discord is on.
 - `update_settings({ patch, order }) -> Settings`: `order` is described under `set_pad_volume`.
@@ -86,7 +86,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `clip: ShownClip`, after each grab.
 - `pads: ShownPads`
 - `playback: ShownPlayback`
-- `devices: DeviceInfo[]`
+- `devices: ShownDevices`, when Windows' devices change, after `list_devices` and after VB-CABLE installs.
 - `settings: ShownSettings`
 - `key-captured: { key }`
 - `error: { message }`

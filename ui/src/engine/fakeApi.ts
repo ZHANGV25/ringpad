@@ -1,5 +1,5 @@
 import type { EngineApi, FileDropEvent, Unsubscribe } from './api'
-import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type ShownClip, type ShownPads, type ShownPlayback, type ShownSettings, type ShownStatus, type ShownTalk, type Snapshot, type TalkState } from './types'
+import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type ShownClip, type ShownDevices, type ShownPads, type ShownPlayback, type ShownSettings, type ShownStatus, type ShownTalk, type Snapshot, type TalkState } from './types'
 import type { EventName, EventPayloads, Listener } from './fakeEvents'
 import { nextTalkState, talkEqual, validateTalkSettings } from './fakeTalk'
 import { hotkeyAction, type HotkeyAction } from './fakeHotkeys'
@@ -89,7 +89,7 @@ export class FakeEngineApi implements EngineApi {
       backend: 'fake',
       status: this.status,
       settings: this.shownSettings(),
-      devices: cloneDevices(this.devices),
+      devices: this.shownDevices(),
       clip: this.shownClip(),
       pads: this.shownPads(),
       playback: this.shownPlayback(),
@@ -99,7 +99,7 @@ export class FakeEngineApi implements EngineApi {
   }
 
   async listDevices(): Promise<DeviceInfo[]> {
-    this.emit('devices', cloneDevices(this.devices))
+    this.emit('devices', this.shownDevices())
     return cloneDevices(this.devices)
   }
   async listAudioApps(): Promise<AudioApp[]> {
@@ -355,7 +355,7 @@ export class FakeEngineApi implements EngineApi {
     if (outcome instanceof Error) throw outcome
     if (outcome === 'installed' && !this.devices.some((device) => device.virtualCable === 'vbcable')) {
       this.devices = [...this.devices, ...VB_CABLE_DEVICES]
-      this.emit('devices', cloneDevices(this.devices))
+      this.emit('devices', this.shownDevices())
     }
     return outcome
   }
@@ -462,7 +462,7 @@ export class FakeEngineApi implements EngineApi {
    */
   simulateDevices(devices: DeviceInfo[], { silent = false }: { silent?: boolean } = {}): void {
     this.devices = cloneDevices(devices)
-    if (!silent) this.emit('devices', cloneDevices(this.devices))
+    if (!silent) this.emit('devices', this.shownDevices())
   }
 
   /** The apps playing sound that the next listAudioApps (Refresh apps) reports. */
@@ -514,7 +514,7 @@ export class FakeEngineApi implements EngineApi {
     this.listeners.get(name)?.forEach((handler) => handler(payload as never))
   }
 
-  /** Like the real engine, each reading of settings, pads, playback, talk or the clip has a higher number than the one before. */
+  /** Like the real engine, each reading of settings, pads, playback, talk, the clip or the devices has a higher number than the one before. */
   private nextReading(): number {
     this.readings += 1
     return this.readings
@@ -538,6 +538,10 @@ export class FakeEngineApi implements EngineApi {
 
   private shownClip(): ShownClip {
     return { number: this.nextReading(), clip: this.clip ? cloneClip(this.clip) : null }
+  }
+
+  private shownDevices(): ShownDevices {
+    return { number: this.nextReading(), devices: cloneDevices(this.devices) }
   }
 
   private tickMeters(): void {

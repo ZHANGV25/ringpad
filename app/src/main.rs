@@ -28,7 +28,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use runtime::AppState;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 fn main() {
     logging::log_panics();
@@ -115,10 +115,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         state.runtime.set_hotkeys(listener);
     }
     let watcher_app = handle.clone();
-    if let Err(error) = state.runtime.start_watcher(move |devices| {
-        command_support::on_devices_changed(&watcher_app, watcher_app.state::<AppState>().inner());
-        let dto: Vec<_> = devices.into_iter().map(dto::DeviceInfo::from).collect();
-        let _ = watcher_app.emit("devices", dto);
+    if let Err(error) = state.runtime.start_watcher(move |_| {
+        let state = watcher_app.state::<AppState>();
+        command_support::on_devices_changed(&watcher_app, state.inner());
+        command_support::emit_devices(&watcher_app, state.inner());
     }) {
         log::warn!("device watcher failed: {error}");
     }

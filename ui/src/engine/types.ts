@@ -141,8 +141,8 @@ export interface TalkState {
 }
 
 /**
- * Settings, pads, playback, the talk state and the clip carry a number that goes up with each reading
- * of any of them: of two settings, the one with the higher number is the newer, and so on.
+ * Settings, pads, playback, the talk state, the clip and the devices carry a number that goes up with
+ * each reading of any of them: of two settings, the one with the higher number is the newer, and so on.
  */
 export type ShownSettings = Settings & { number: number }
 export type ShownPlayback = Playback & { number: number }
@@ -156,6 +156,10 @@ export interface ShownClip {
   number: number
   clip: ClipInfo | null
 }
+export interface ShownDevices {
+  number: number
+  devices: DeviceInfo[]
+}
 
 export interface Snapshot {
   /** This page's number. The backend counts up, so it can tell a closed window's changes from a newer one's. */
@@ -164,7 +168,7 @@ export interface Snapshot {
   backend: string
   status: ShownStatus
   settings: ShownSettings
-  devices: DeviceInfo[]
+  devices: ShownDevices
   clip: ShownClip
   pads: ShownPads
   playback: ShownPlayback

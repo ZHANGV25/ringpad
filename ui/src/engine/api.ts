@@ -10,6 +10,7 @@ import type {
   Settings,
   SettingsPatch,
   ShownClip,
+  ShownDevices,
   ShownPads,
   ShownPlayback,
   ShownSettings,
@@ -66,7 +67,7 @@ export interface EngineApi {
   onClip(handler: (clip: ShownClip) => void): Unsubscribe
   onPads(handler: (pads: ShownPads) => void): Unsubscribe
   onPlayback(handler: (playback: ShownPlayback) => void): Unsubscribe
-  onDevices(handler: (devices: DeviceInfo[]) => void): Unsubscribe
+  onDevices(handler: (devices: ShownDevices) => void): Unsubscribe
   onSettings(handler: (settings: ShownSettings) => void): Unsubscribe
   onKeyCaptured(handler: (payload: { key: string }) => void): Unsubscribe
   onError(handler: (payload: { message: string }) => void): Unsubscribe

@@ -4,6 +4,7 @@ import type {
   DeviceInfo,
   PadInfo,
   ShownClip,
+  ShownDevices,
   ShownPads,
   ShownPlayback,
   ShownSettings,
@@ -24,6 +25,8 @@ export interface EngineState {
   status: ShownStatus
   settings: ShownSettings | null
   devices: DeviceInfo[]
+  /** The number the devices came with. */
+  devicesNumber: number
   clip: ClipInfo | null
   /** The number the clip came with. */
   clipNumber: number
@@ -40,7 +43,7 @@ export type EngineAction =
   | { type: 'snapshot'; snapshot: Snapshot }
   | { type: 'status'; status: ShownStatus }
   | { type: 'settings'; settings: ShownSettings }
-  | { type: 'devices'; devices: DeviceInfo[] }
+  | { type: 'devices'; devices: ShownDevices }
   | { type: 'clip'; clip: ShownClip }
   | { type: 'pads'; pads: ShownPads }
   | { type: 'playback'; playback: ShownPlayback }
@@ -55,6 +58,7 @@ export const initialEngineState: EngineState = {
   status: { number: 0, kind: 'starting' },
   settings: null,
   devices: [],
+  devicesNumber: 0,
   clip: null,
   clipNumber: 0,
   pads: Array.from({ length: 8 }, () => null),
@@ -81,6 +85,10 @@ function withClip(state: EngineState, next: ShownClip): EngineState {
   return next.number < state.clipNumber ? state : { ...state, clip: next.clip, clipNumber: next.number }
 }
 
+function withDevices(state: EngineState, next: ShownDevices): EngineState {
+  return next.number < state.devicesNumber ? state : { ...state, devices: next.devices, devicesNumber: next.number }
+}
+
 export function engineReducer(state: EngineState, action: EngineAction): EngineState {
   switch (action.type) {
     case 'snapshot': {
@@ -92,19 +100,18 @@ export function engineReducer(state: EngineState, action: EngineAction): EngineS
         backend: snapshot.backend,
         status: newest(state.status, snapshot.status),
         settings: newest(state.settings, snapshot.settings),
-        devices: snapshot.devices,
         playback: newest(state.playback, snapshot.playback),
         talk: newest(state.talk, snapshot.talk),
         virtualCaptureHint: snapshot.virtualCaptureHint,
       }
-      return withClip(withPads(loaded, snapshot.pads), snapshot.clip)
+      return withDevices(withClip(withPads(loaded, snapshot.pads), snapshot.clip), snapshot.devices)
     }
     case 'status':
       return { ...state, status: newest(state.status, action.status) }
     case 'settings':
       return { ...state, settings: newest(state.settings, action.settings) }
     case 'devices':
-      return { ...state, devices: action.devices }
+      return withDevices(state, action.devices)
     case 'clip':
       return withClip(state, action.clip)
     case 'pads':
