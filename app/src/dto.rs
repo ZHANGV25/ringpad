@@ -207,6 +207,16 @@ pub struct ShownPlayback {
     pub playback: Playback,
 }
 
+/// The talk state on its way to the window, numbered as [`crate::readings`] says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShownTalk {
+    /// Higher on a later reading.
+    pub number: u64,
+    /// What is shown.
+    #[serde(flatten)]
+    pub talk: TalkState,
+}
+
 /// Snapshot returned at UI startup.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -232,7 +242,7 @@ pub struct Snapshot {
     /// Virtual capture-side device hint.
     pub virtual_capture_hint: Option<String>,
     /// Current talk state.
-    pub talk: TalkState,
+    pub talk: ShownTalk,
 }
 
 impl From<ringpad_windows::DeviceInfo> for DeviceInfo {
@@ -444,5 +454,21 @@ mod tests {
         assert_eq!(json(playback.clone(), "number"), 6);
         assert_eq!(json(playback.clone(), "sending"), true);
         assert_eq!(json(playback, "pad"), 2);
+    }
+
+    #[test]
+    fn the_shown_talk_state_has_its_number_next_to_it() {
+        let talk = ShownTalk {
+            number: 7,
+            talk: TalkState {
+                mic_open: false,
+                holding: vec!["v".to_string()],
+                blocked: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(talk).expect("json"),
+            serde_json::json!({ "number": 7, "micOpen": false, "holding": ["v"], "blocked": null })
+        );
     }
 }

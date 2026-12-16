@@ -15,7 +15,9 @@ use crate::command_support::{
     self, emit, emit_status, lock_error, needs_audio_restart, next_clip_id, pad_by_slot,
     slot_one_based, string_error, virtual_capture_hint,
 };
-use crate::dto::{self, AudioApp, ClipInfo, DeviceInfo, MicUser, PadInfo, ShownSettings, Snapshot};
+use crate::dto::{
+    self, AudioApp, ClipInfo, DeviceInfo, MicUser, PadInfo, ShownSettings, ShownTalk, Snapshot,
+};
 use crate::import;
 use crate::pads_store::PlayModeSetting;
 use crate::play;
@@ -35,8 +37,9 @@ pub async fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String
     read_snapshot(&state, devices)
 }
 
-/// Everything the window shows, with these devices. Settings, pads and playback are numbered as
-/// they are read, so the window can tell them from the older ones of an event that comes later.
+/// Everything the window shows, with these devices. Settings, pads, playback and the talk state are
+/// numbered as they are read, so the window can tell them from the older ones of an event that comes
+/// later.
 fn read_snapshot(
     state: &AppState,
     devices_raw: Vec<ringpad_windows::DeviceInfo>,
@@ -51,7 +54,7 @@ fn read_snapshot(
     let status = state.status.lock().map_err(lock_error)?.clone();
     let pads = command_support::read_pads(state)?;
     let playback = command_support::read_playback(state)?;
-    let talk = state.talk.lock().map_err(lock_error)?.snapshot();
+    let talk = command_support::read_talk(state)?;
     Ok(Snapshot {
         page: state.newest.next_page(),
         version: env!("CARGO_PKG_VERSION"),
@@ -138,9 +141,9 @@ pub async fn update_settings(
     patch: Map<String, Value>,
     order: Order,
 ) -> Result<settings::Settings, String> {
-    let report = |settings: &ShownSettings, talk| {
+    let report = |settings: &ShownSettings, talk: Option<ShownTalk>| {
         if let Some(talk) = talk {
-            emit_talk(&app, talk);
+            emit(&app, "talk", talk);
         }
         emit(&app, "settings", settings.clone());
     };
@@ -216,7 +219,7 @@ pub async fn stop_all(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
     {
         let mut talk = state.talk.lock().map_err(lock_error)?;
         if let Some(talk) = talk.stop() {
-            emit_talk(&app, talk);
+            emit_talk(&app, &state, talk);
         }
     }
     emit_playback(&app, &state);
@@ -471,7 +474,7 @@ pub async fn test_talk_keys(app: AppHandle, state: State<'_, AppState>) -> Resul
     {
         let mut talk = state.talk.lock().map_err(lock_error)?;
         if let Some(talk) = talk.start_test(now_seconds())? {
-            emit_talk(&app, talk);
+            emit_talk(&app, &state, talk);
         }
     }
     let release_app = app.clone();
@@ -484,7 +487,7 @@ pub async fn test_talk_keys(app: AppHandle, state: State<'_, AppState>) -> Resul
                 return;
             };
             if let Some(talk) = talk.finish_test() {
-                emit_talk(&release_app, talk);
+                emit_talk(&release_app, &state, talk);
             }
         })
         .map_err(string_error)?;
@@ -525,21 +528,28 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = state_in(dir.path());
         let before = read_snapshot(&state, Vec::new()).expect("snapshot");
-        let patch = serde_json::json!({ "grabSeconds": 9.0 });
+        assert!(before.talk.talk.mic_open);
+        // Push-to-talk with no key yet: the mic goes off.
+        let patch = serde_json::json!({ "grabSeconds": 9.0, "micMode": "pushToTalk" });
         let patch = patch.as_object().expect("object").clone();
-        let mut told = None;
+        let (mut told, mut talk) = (None, None);
         let order = Order { page: 1, count: 1 };
-        change_settings(&state, patch, order, |now, _| told = Some(now.clone())).expect("set");
-        let told = told.expect("told");
+        let report = |now: &ShownSettings, changed| (told, talk) = (Some(now.clone()), changed);
+        change_settings(&state, patch, order, report).expect("set");
+        let (told, talk) = (told.expect("told"), talk.expect("the mic went off"));
         let pads = command_support::read_pads(&state).expect("pads");
         let playback = command_support::read_playback(&state).expect("playback");
         assert!(told.number > before.settings.number);
+        assert!(!talk.talk.mic_open);
+        assert!(talk.number > before.talk.number);
         assert!(pads.number > before.pads.number);
         assert!(playback.number > before.playback.number);
 
         let after = read_snapshot(&state, Vec::new()).expect("snapshot");
         assert_eq!(after.settings.settings.grab_seconds, 9.0);
         assert!(after.settings.number > told.number);
+        assert!(!after.talk.talk.mic_open);
+        assert!(after.talk.number > talk.number);
         assert!(after.pads.number > pads.number);
         assert!(after.playback.number > playback.number);
     }

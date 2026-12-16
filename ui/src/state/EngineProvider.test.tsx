@@ -2,12 +2,20 @@ import { act, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { FakeEngineApi } from '../engine/fakeApi'
-import type { Snapshot } from '../engine/types'
+import { DEFAULT_HOTKEYS, type Snapshot } from '../engine/types'
 import { EngineProvider, useEngine } from './EngineProvider'
+
+type FakeOptions = ConstructorParameters<typeof FakeEngineApi>[0]
 
 function Status() {
   const { loaded, status } = useEngine().state
   return <p>{loaded ? status.kind : 'loading'}</p>
+}
+
+function Talk() {
+  const { loaded, talk } = useEngine().state
+  if (!loaded) return <p>loading</p>
+  return <p>{talk.micOpen ? 'mic on' : 'mic off'}</p>
 }
 
 function Board() {
@@ -23,8 +31,8 @@ function Board() {
 }
 
 /** The window asks for a snapshot, and the test decides when the answer gets there. */
-async function openWindow(shows: ReactNode = <Status />) {
-  const api = new FakeEngineApi({ startTimers: false })
+async function openWindow(shows: ReactNode = <Status />, options: FakeOptions = {}) {
+  const api = new FakeEngineApi({ ...options, startTimers: false })
   const read = await api.getSnapshot()
   let answer: (snapshot: Snapshot) => void = () => undefined
   vi.spyOn(api, 'getSnapshot').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
@@ -48,6 +56,26 @@ describe('the status in the window', () => {
     act(() => api.simulateStatus({ kind: 'running', sourceLabel: 'your headphones' }))
     await arrive(await api.getSnapshot())
     expect(screen.getByText('running')).toBeTruthy()
+  })
+})
+
+describe('the talk state in the window', () => {
+  const pushToTalk: FakeOptions = { settings: { micMode: 'pushToTalk', hotkeys: { ...DEFAULT_HOTKEYS, talk: 'f10' } } }
+
+  it('stays the newest one when the snapshot was read before it and arrives after it', async () => {
+    const { api, arrive } = await openWindow(<Talk />, pushToTalk)
+    act(() => api.simulateKeyDown('f10'))
+    await arrive()
+    expect(screen.getByText('mic on')).toBeTruthy()
+  })
+
+  it('comes from the snapshot when that is the newer one', async () => {
+    const { api, arrive } = await openWindow(<Talk />, pushToTalk)
+    act(() => api.simulateKeyDown('f10'))
+    await arrive(await api.getSnapshot())
+    expect(screen.getByText('mic on')).toBeTruthy()
+    act(() => api.simulateKeyUp('f10'))
+    expect(screen.getByText('mic off')).toBeTruthy()
   })
 })
 

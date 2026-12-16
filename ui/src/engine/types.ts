@@ -141,11 +141,12 @@ export interface TalkState {
 }
 
 /**
- * Settings, pads and playback carry a number that goes up with each reading of any of them: of two
- * settings, the one with the higher number is the newer, and so on.
+ * Settings, pads, playback and the talk state carry a number that goes up with each reading of any of
+ * them: of two settings, the one with the higher number is the newer, and so on.
  */
 export type ShownSettings = Settings & { number: number }
 export type ShownPlayback = Playback & { number: number }
+export type ShownTalk = TalkState & { number: number }
 export interface ShownPads {
   number: number
   pads: Array<PadInfo | null>
@@ -163,7 +164,7 @@ export interface Snapshot {
   pads: ShownPads
   playback: ShownPlayback
   virtualCaptureHint: string | null
-  talk: TalkState
+  talk: ShownTalk
 }
 
 export type SettingsPatch = Partial<Settings>

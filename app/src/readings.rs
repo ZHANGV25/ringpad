@@ -1,4 +1,4 @@
-//! Settings, pads and playback on their way to the window.
+//! Settings, pads, playback and the talk state on their way to the window.
 //!
 //! They get there in events, and in the snapshot a page asks for when it opens. The two can arrive
 //! the wrong way round: a snapshot read before a change can come after the change's event. So each
@@ -8,7 +8,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use crate::dto::{PadInfo, Playback, ShownPads, ShownPlayback, ShownSettings};
+use crate::dto::{
+    PadInfo, Playback, ShownPads, ShownPlayback, ShownSettings, ShownTalk, TalkState,
+};
 use crate::settings::Settings;
 
 /// Numbers what the window is told.
@@ -60,6 +62,15 @@ impl Readings {
         (told != Some(playback)).then(|| self.playback(playback))
     }
 
+    /// The talk state read while the talk controller is locked, as it still is. The controller
+    /// itself keeps what the window was told last (see [`crate::talk::TalkController::told`]).
+    pub fn talk(&self, talk: TalkState) -> ShownTalk {
+        ShownTalk {
+            number: self.next(),
+            talk,
+        }
+    }
+
     fn next(&self) -> u64 {
         self.count.fetch_add(1, Ordering::Relaxed) + 1
     }
@@ -80,6 +91,14 @@ mod tests {
         }
     }
 
+    fn talk() -> TalkState {
+        TalkState {
+            mic_open: true,
+            holding: Vec::new(),
+            blocked: None,
+        }
+    }
+
     #[test]
     fn a_later_reading_has_the_higher_number() {
         let readings = Readings::default();
@@ -87,6 +106,7 @@ mod tests {
             readings.settings(Settings::default()).number,
             readings.pads(vec![None; PAD_COUNT]).number,
             readings.playback(playback(false)).number,
+            readings.talk(talk()).number,
             readings.settings(Settings::default()).number,
         ];
         assert!(

@@ -13,8 +13,8 @@ import type {
   ShownPlayback,
   ShownSettings,
   ShownStatus,
+  ShownTalk,
   Snapshot,
-  TalkState,
 } from './types'
 
 export type Unsubscribe = () => void
@@ -69,7 +69,7 @@ export interface EngineApi {
   onSettings(handler: (settings: ShownSettings) => void): Unsubscribe
   onKeyCaptured(handler: (payload: { key: string }) => void): Unsubscribe
   onError(handler: (payload: { message: string }) => void): Unsubscribe
-  onTalk(handler: (talk: TalkState) => void): Unsubscribe
+  onTalk(handler: (talk: ShownTalk) => void): Unsubscribe
   onFileDrop(handler: (event: FileDropEvent) => void): Unsubscribe
   dispose?(): void
 }

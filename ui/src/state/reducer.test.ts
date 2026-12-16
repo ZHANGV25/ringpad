@@ -16,7 +16,7 @@ function sampleSnapshot(): Snapshot {
     pads: { number: 3, pads: makeEmptyPads() },
     playback: { number: 4, sending: false, previewing: false, saveArmed: false },
     virtualCaptureHint: null,
-    talk: { micOpen: true, holding: [], blocked: null },
+    talk: { number: 5, micOpen: true, holding: [], blocked: null },
   }
 }
 
@@ -65,6 +65,18 @@ describe('engineReducer', () => {
     expect(shown(engineReducer(show([7]), { type: 'snapshot', snapshot: newer }))).toEqual(expected(8))
   })
 
+  it('never lets an older talk state replace a newer one', () => {
+    const talk = (number: number) => ({ number, micOpen: number % 2 === 1, holding: [], blocked: null })
+    const show = (numbers: number[], from = initialEngineState) =>
+      numbers.reduce((state, number) => engineReducer(state, { type: 'talk', talk: talk(number) }), from)
+    expect(show([5, 7, 6]).talk).toEqual(talk(7))
+
+    const snapshot = { ...sampleSnapshot(), talk: talk(6) }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot }).talk).toEqual(talk(7))
+    const newer = { ...snapshot, talk: talk(8) }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot: newer }).talk).toEqual(talk(8))
+  })
+
   it('handles every event action immutably', () => {
     const loaded = engineReducer(initialEngineState, { type: 'snapshot', snapshot: sampleSnapshot() })
     const actions = [
@@ -74,7 +86,7 @@ describe('engineReducer', () => {
       { type: 'clip' as const, clip: { id: 'c', seconds: 2, peaks: [0.1], savedPath: null } },
       { type: 'pads' as const, pads: { number: 6, pads: makeEmptyPads() } },
       { type: 'playback' as const, playback: { number: 7, sending: true, previewing: false, saveArmed: false } },
-      { type: 'talk' as const, talk: { micOpen: false, holding: ['v'], blocked: null } },
+      { type: 'talk' as const, talk: { number: 8, micOpen: false, holding: ['v'], blocked: null } },
       { type: 'error' as const, id: 1, message: 'Nope' },
     ]
     let state = loaded

@@ -73,7 +73,7 @@ pub fn key_action(
 fn hotkey_loop(app: AppHandle, rx: mpsc::Receiver<HotkeyEvent>) {
     while let Ok(event) = rx.recv() {
         let state = app.state::<AppState>();
-        match route(state.inner(), &event, |talk| emit_talk(&app, talk)) {
+        match route(state.inner(), &event, |talk| emit_talk(&app, &state, talk)) {
             Ok(None) => {}
             Ok(Some(Press::Captured)) => {
                 let _ = app.emit("key-captured", KeyCapturedPayload { key: event.key });
@@ -186,7 +186,7 @@ fn handle_stop(app: &AppHandle, state: &AppState) -> Result<(), String> {
     drop(session);
     if let Ok(mut talk) = state.talk.lock() {
         if let Some(talk) = talk.stop() {
-            emit_talk(app, talk);
+            emit_talk(app, state, talk);
         }
     }
     Ok(())

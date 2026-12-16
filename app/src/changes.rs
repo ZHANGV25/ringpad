@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use crate::command_support::{
     apply_autostart, apply_live_settings, lock_error, save_pad_metadata, string_error,
 };
-use crate::dto::{ShownSettings, TalkState};
+use crate::dto::{ShownSettings, ShownTalk};
 use crate::runtime::AppState;
 use crate::settings::{self, Settings};
 
@@ -89,14 +89,14 @@ pub struct Changed {
 
 /// Applies a settings patch: on the disk, in the engine, for the talk keys and in Windows' startup
 /// list. Values a newer patch has set are left out. `report` tells the web view, with the settings
-/// numbered (see [`crate::readings`]). All of it happens before another patch gets its turn, so
+/// and a changed talk state numbered (see [`crate::readings`]). All of it happens before another patch gets its turn, so
 /// every place ends at the same values. A restart of the audio takes longer and is left to the
 /// caller.
 pub fn change_settings(
     state: &AppState,
     patch: Map<String, Value>,
     order: Order,
-    report: impl FnOnce(&ShownSettings, Option<TalkState>),
+    report: impl FnOnce(&ShownSettings, Option<ShownTalk>),
 ) -> Result<Changed, String> {
     // Noted before the wait, so an older value that waits too is skipped. Only for a slider: any
     // other patch can be refused, and must not take a good one with it.
@@ -128,6 +128,7 @@ pub fn change_settings(
     {
         let mut talk = state.talk.lock().map_err(lock_error)?;
         let changed = talk.apply_settings(&next);
+        let changed = changed.map(|talk| state.readings.talk(talk));
         report(&state.readings.settings(next.clone()), changed);
     }
     apply_autostart(&previous, &next)?;

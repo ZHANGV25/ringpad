@@ -1,5 +1,5 @@
 import type { FileDropEvent } from './api'
-import type { ClipInfo, DeviceInfo, Meters, ShownPads, ShownPlayback, ShownSettings, ShownStatus, TalkState } from './types'
+import type { ClipInfo, DeviceInfo, Meters, ShownPads, ShownPlayback, ShownSettings, ShownStatus, ShownTalk } from './types'
 
 export type EventName =
   | 'status'
@@ -26,7 +26,7 @@ export interface EventPayloads {
   settings: ShownSettings
   'key-captured': { key: string }
   error: { message: string }
-  talk: TalkState
+  talk: ShownTalk
   'file-drop': FileDropEvent
 }
 

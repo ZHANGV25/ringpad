@@ -1,5 +1,5 @@
 import type { EngineApi, FileDropEvent, Unsubscribe } from './api'
-import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type ShownPads, type ShownPlayback, type ShownSettings, type ShownStatus, type Snapshot, type TalkState } from './types'
+import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type ShownPads, type ShownPlayback, type ShownSettings, type ShownStatus, type ShownTalk, type Snapshot, type TalkState } from './types'
 import type { EventName, EventPayloads, Listener } from './fakeEvents'
 import { nextTalkState, talkEqual, validateTalkSettings } from './fakeTalk'
 import { hotkeyAction, type HotkeyAction } from './fakeHotkeys'
@@ -94,7 +94,7 @@ export class FakeEngineApi implements EngineApi {
       pads: this.shownPads(),
       playback: this.shownPlayback(),
       virtualCaptureHint: 'CABLE Output (VB-Audio Virtual Cable)',
-      talk: cloneTalk(this.talk),
+      talk: this.shownTalk(),
     }
   }
 
@@ -439,7 +439,7 @@ export class FakeEngineApi implements EngineApi {
 
   simulateTalkBlocked(message: string | null): void {
     this.talk = { ...this.talk, blocked: message }
-    this.emit('talk', cloneTalk(this.talk))
+    this.emit('talk', this.shownTalk())
   }
 
   emitFileDrop(event: FileDropEvent): void {
@@ -514,7 +514,7 @@ export class FakeEngineApi implements EngineApi {
     this.listeners.get(name)?.forEach((handler) => handler(payload as never))
   }
 
-  /** Like the real engine, each reading of settings, pads or playback has a higher number than the one before. */
+  /** Like the real engine, each reading of settings, pads, playback or talk has a higher number than the one before. */
   private nextReading(): number {
     this.readings += 1
     return this.readings
@@ -530,6 +530,10 @@ export class FakeEngineApi implements EngineApi {
 
   private shownPlayback(): ShownPlayback {
     return { ...this.withVoices(this.playback), number: this.nextReading() }
+  }
+
+  private shownTalk(): ShownTalk {
+    return { ...cloneTalk(this.talk), number: this.nextReading() }
   }
 
   private tickMeters(): void {
@@ -618,7 +622,7 @@ export class FakeEngineApi implements EngineApi {
     })
     if (!talkEqual(this.talk, next)) {
       this.talk = next
-      if (emitChange) this.emit('talk', cloneTalk(this.talk))
+      if (emitChange) this.emit('talk', this.shownTalk())
     } else {
       this.talk = next
     }

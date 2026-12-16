@@ -19,8 +19,8 @@ import type {
   ShownPlayback,
   ShownSettings,
   ShownStatus,
+  ShownTalk,
   Snapshot,
-  TalkState,
 } from './types'
 
 function command<T>(name: string, args?: Record<string, unknown>): Promise<T> {
@@ -111,7 +111,7 @@ export const tauriApi: EngineApi = {
   onSettings: (handler: (settings: ShownSettings) => void) => event('settings', handler),
   onKeyCaptured: (handler: (payload: { key: string }) => void) => event('key-captured', handler),
   onError: (handler: (payload: { message: string }) => void) => event('error', handler),
-  onTalk: (handler: (talk: TalkState) => void) => event('talk', handler),
+  onTalk: (handler: (talk: ShownTalk) => void) => event('talk', handler),
   onFileDrop(handler: (eventPayload: FileDropEvent) => void): Unsubscribe {
     return normalizeAsyncUnlisten(
       getCurrentWebview().onDragDropEvent((eventPayload) => handler(dragEvent(eventPayload.payload))),

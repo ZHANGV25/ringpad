@@ -163,6 +163,14 @@ impl TalkController {
         }
     }
 
+    /// The state now, for a window that asks for it. It can differ from what the last change said,
+    /// so a change from here is told even when it goes back to that.
+    pub fn told(&mut self) -> TalkState {
+        let state = self.snapshot();
+        self.last_sent = state.clone();
+        state
+    }
+
     /// Lets go of a held talk key once Windows no longer shows it as down. Its release never gets
     /// here when the PC is locked, or an administrator's window is in front, as the person lets go.
     /// Only a key that Windows did show as down counts: another program can keep one to itself. And
@@ -489,6 +497,20 @@ mod tests {
         talk.on_talk_key(true);
         talk.on_talk_key(false);
         assert!(talk.tick(1.251, false).expect("release").holding.is_empty());
+    }
+
+    /// A window that opens is shown the state as it is, which need not be what the last event said.
+    /// A change back to what that event said is then news to the window, so it is told.
+    #[test]
+    fn a_window_that_asked_is_told_of_a_change_back() {
+        let (mut talk, _fake, _dir) = controller(settings());
+        let (_, told) = talk.before_clip(1.0);
+        assert_eq!(told.expect("held").holding, ["v"]);
+        talk.release_all();
+        assert!(talk.told().holding.is_empty());
+        let again = talk.tick(1.1, true).expect("told again");
+        assert_eq!(again.holding, ["v"]);
+        assert!(talk.tick(1.2, true).is_none());
     }
 
     #[test]
