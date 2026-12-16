@@ -179,7 +179,7 @@ describe('fake engine', () => {
     api.simulateKey('f2')
     const after = await api.getSnapshot()
     expect(after.playback.saveArmed).toBe(false)
-    expect(after.pads[1]?.name).toBe('Pad 2')
+    expect(after.pads.pads[1]?.name).toBe('Pad 2')
 
     api.simulateKey('f2')
     expect((await api.getSnapshot()).playback).toMatchObject({ sending: true, pad: 1 })

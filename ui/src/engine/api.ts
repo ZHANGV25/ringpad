@@ -6,10 +6,12 @@ import type {
   Meters,
   MicUser,
   PadInfo,
-  Playback,
   PlayMode,
   Settings,
   SettingsPatch,
+  ShownPads,
+  ShownPlayback,
+  ShownSettings,
   ShownStatus,
   Snapshot,
   TalkState,
@@ -61,10 +63,10 @@ export interface EngineApi {
   onMeters(handler: (meters: Meters) => void): Unsubscribe
   onLive(handler: (payload: { peaks: number[] }) => void): Unsubscribe
   onClip(handler: (clip: ClipInfo) => void): Unsubscribe
-  onPads(handler: (pads: Array<PadInfo | null>) => void): Unsubscribe
-  onPlayback(handler: (playback: Playback) => void): Unsubscribe
+  onPads(handler: (pads: ShownPads) => void): Unsubscribe
+  onPlayback(handler: (playback: ShownPlayback) => void): Unsubscribe
   onDevices(handler: (devices: DeviceInfo[]) => void): Unsubscribe
-  onSettings(handler: (settings: Settings) => void): Unsubscribe
+  onSettings(handler: (settings: ShownSettings) => void): Unsubscribe
   onKeyCaptured(handler: (payload: { key: string }) => void): Unsubscribe
   onError(handler: (payload: { message: string }) => void): Unsubscribe
   onTalk(handler: (talk: TalkState) => void): Unsubscribe

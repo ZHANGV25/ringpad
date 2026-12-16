@@ -15,7 +15,7 @@ use crate::command_support::{
     self, emit, emit_status, lock_error, needs_audio_restart, next_clip_id, pad_by_slot,
     slot_one_based, string_error, virtual_capture_hint,
 };
-use crate::dto::{self, AudioApp, ClipInfo, DeviceInfo, MicUser, PadInfo, Snapshot};
+use crate::dto::{self, AudioApp, ClipInfo, DeviceInfo, MicUser, PadInfo, ShownSettings, Snapshot};
 use crate::import;
 use crate::pads_store::PlayModeSetting;
 use crate::play;
@@ -25,26 +25,32 @@ use crate::shown_status::show_status;
 
 pub(crate) use crate::command_support::{
     emit_error, emit_pads, emit_playback, emit_talk, finish_saved_pad, now_seconds,
-    playback_from_session, save_pad_metadata,
+    save_pad_metadata,
 };
 
 /// Returns a complete UI snapshot.
 #[tauri::command]
 pub async fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
-    let settings = state.settings.lock().map_err(lock_error)?.clone();
-    let devices_raw = ringpad_windows::devices::list_devices().map_err(string_error)?;
+    let devices = ringpad_windows::devices::list_devices().map_err(string_error)?;
+    read_snapshot(&state, devices)
+}
+
+/// Everything the window shows, with these devices. Settings, pads and playback are numbered as
+/// they are read, so the window can tell them from the older ones of an event that comes later.
+fn read_snapshot(
+    state: &AppState,
+    devices_raw: Vec<ringpad_windows::DeviceInfo>,
+) -> Result<Snapshot, String> {
+    let settings = {
+        let settings = state.settings.lock().map_err(lock_error)?;
+        state.readings.settings(settings.clone())
+    };
     let virtual_capture_hint =
-        virtual_capture_hint(&devices_raw, settings.virtual_output.as_deref());
+        virtual_capture_hint(&devices_raw, settings.settings.virtual_output.as_deref());
     let devices = devices_raw.into_iter().map(DeviceInfo::from).collect();
     let status = state.status.lock().map_err(lock_error)?.clone();
-    let pads_store = state.pads_store.lock().map_err(lock_error)?.clone();
-    let (pads, playback) = {
-        let session = state.runtime.session.lock().map_err(lock_error)?;
-        (
-            dto::pads_info(&session.pads, &pads_store, session.handle.rate()),
-            playback_from_session(&session),
-        )
-    };
+    let pads = command_support::read_pads(state)?;
+    let playback = command_support::read_playback(state)?;
     let talk = state.talk.lock().map_err(lock_error)?.snapshot();
     Ok(Snapshot {
         page: state.newest.next_page(),
@@ -132,7 +138,7 @@ pub async fn update_settings(
     patch: Map<String, Value>,
     order: Order,
 ) -> Result<settings::Settings, String> {
-    let report = |settings: &settings::Settings, talk| {
+    let report = |settings: &ShownSettings, talk| {
         if let Some(talk) = talk {
             emit_talk(&app, talk);
         }
@@ -505,4 +511,36 @@ pub async fn open_clips_folder(app: AppHandle, state: State<'_, AppState>) -> Re
             None::<&str>,
         )
         .map_err(string_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::test_support::state_in;
+
+    /// A window opens while a setting changes, and the snapshot can get there after the change's
+    /// event. Whatever was read later has the higher number.
+    #[test]
+    fn a_snapshot_is_numbered_against_the_events_around_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = state_in(dir.path());
+        let before = read_snapshot(&state, Vec::new()).expect("snapshot");
+        let patch = serde_json::json!({ "grabSeconds": 9.0 });
+        let patch = patch.as_object().expect("object").clone();
+        let mut told = None;
+        let order = Order { page: 1, count: 1 };
+        change_settings(&state, patch, order, |now, _| told = Some(now.clone())).expect("set");
+        let told = told.expect("told");
+        let pads = command_support::read_pads(&state).expect("pads");
+        let playback = command_support::read_playback(&state).expect("playback");
+        assert!(told.number > before.settings.number);
+        assert!(pads.number > before.pads.number);
+        assert!(playback.number > before.playback.number);
+
+        let after = read_snapshot(&state, Vec::new()).expect("snapshot");
+        assert_eq!(after.settings.settings.grab_seconds, 9.0);
+        assert!(after.settings.number > told.number);
+        assert!(after.pads.number > pads.number);
+        assert!(after.playback.number > playback.number);
+    }
 }

@@ -1,5 +1,5 @@
 import type { EngineApi, FileDropEvent, Unsubscribe } from './api'
-import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type ShownStatus, type Snapshot, type TalkState } from './types'
+import { DEFAULT_PAD_HOTKEYS, DEFAULT_SETTINGS, DEFAULT_TALK, type AudioApp, type CableInstall, type MicUser, type ClipInfo, type DeviceInfo, type EngineStatus, type Meters, type PadInfo, type Playback, type PlayMode, type Settings, type SettingsPatch, type ShownPads, type ShownPlayback, type ShownSettings, type ShownStatus, type Snapshot, type TalkState } from './types'
 import type { EventName, EventPayloads, Listener } from './fakeEvents'
 import { nextTalkState, talkEqual, validateTalkSettings } from './fakeTalk'
 import { hotkeyAction, type HotkeyAction } from './fakeHotkeys'
@@ -40,6 +40,7 @@ export class FakeEngineApi implements EngineApi {
   /** Pads whose name the person typed. A new sound leaves it alone. */
   private typedNames: ReadonlySet<number> = new Set()
   private playback: Playback = { sending: false, previewing: false, saveArmed: false }
+  private readings = 0
   private keyCapture = false
   private heldKeys = new Set<string>()
   private toggledMicOpen = false
@@ -87,11 +88,11 @@ export class FakeEngineApi implements EngineApi {
       version: '0.1.0',
       backend: 'fake',
       status: this.status,
-      settings: cloneSettings(this.settings),
+      settings: this.shownSettings(),
       devices: cloneDevices(this.devices),
       clip: this.clip ? cloneClip(this.clip) : null,
-      pads: clonePads(this.pads),
-      playback: this.withVoices(this.playback),
+      pads: this.shownPads(),
+      playback: this.shownPlayback(),
       virtualCaptureHint: 'CABLE Output (VB-Audio Virtual Cable)',
       talk: cloneTalk(this.talk),
     }
@@ -130,7 +131,7 @@ export class FakeEngineApi implements EngineApi {
       gameTalkKeys: [...next.gameTalkKeys],
     }
     if (this.settings.micMode !== 'toggle') this.toggledMicOpen = false
-    this.emit('settings', cloneSettings(this.settings))
+    this.emit('settings', this.shownSettings())
     this.recomputeTalk()
     return cloneSettings(this.settings)
   }
@@ -140,10 +141,10 @@ export class FakeEngineApi implements EngineApi {
     this.clip = makeClip(`clip-${this.now()}-${this.clipCounter}`, seconds, this.random)
     this.playback = { ...this.playback, previewing: true }
     this.emit('clip', cloneClip(this.clip))
-    this.emit('playback', { ...this.playback })
+    this.emit('playback', this.shownPlayback())
     this.previewTimer = window.setTimeout(() => {
       this.playback = { ...this.playback, previewing: false }
-      this.emit('playback', { ...this.playback })
+      this.emit('playback', this.shownPlayback())
     }, 450)
     return cloneClip(this.clip)
   }
@@ -152,11 +153,11 @@ export class FakeEngineApi implements EngineApi {
       throw new Error('No clip yet')
     }
     this.playback = { ...this.playback, previewing: true }
-    this.emit('playback', { ...this.playback })
+    this.emit('playback', this.shownPlayback())
     if (this.previewTimer !== null) window.clearTimeout(this.previewTimer)
     this.previewTimer = window.setTimeout(() => {
       this.playback = { ...this.playback, previewing: false }
-      this.emit('playback', { ...this.playback })
+      this.emit('playback', this.shownPlayback())
     }, this.clip.seconds * 1000)
   }
   async sendClip(): Promise<void> {
@@ -174,7 +175,7 @@ export class FakeEngineApi implements EngineApi {
     if (this.sendingTimer !== null) window.clearTimeout(this.sendingTimer)
     this.sendingTimer = null
     this.clearTalkTimers()
-    this.emit('playback', { ...this.playback })
+    this.emit('playback', this.shownPlayback())
     this.recomputeTalk()
   }
 
@@ -184,8 +185,8 @@ export class FakeEngineApi implements EngineApi {
     }
     const pad = this.putSound(slot, `Pad ${slot + 1}`, this.clip.seconds, this.clip.peaks)
     this.playback = { ...this.playback, saveArmed: false }
-    this.emit('pads', clonePads(this.pads))
-    this.emit('playback', { ...this.playback })
+    this.emit('pads', this.shownPads())
+    this.emit('playback', this.shownPlayback())
     return clonePad(pad)
   }
 
@@ -218,7 +219,7 @@ export class FakeEngineApi implements EngineApi {
       const ends = pad.mode === 'loop' ? null : window.setTimeout(() => this.endVoice(slot), pad.seconds * 1000)
       this.voices.set(slot, ends)
     }
-    this.emit('playback', { ...this.playback })
+    this.emit('playback', this.shownPlayback())
   }
 
   async setPadMode({ slot, mode }: { slot: number; mode: PlayMode }): Promise<PadInfo> {
@@ -227,14 +228,14 @@ export class FakeEngineApi implements EngineApi {
     this.pads = this.pads.map((current, index) => (index === slot ? next : current))
     // A loop that is running would have no press left to stop it.
     this.endPad(slot)
-    this.emit('pads', clonePads(this.pads))
+    this.emit('pads', this.shownPads())
     return clonePad(next)
   }
 
   async setPadMuteMic({ slot, muteMic }: { slot: number; muteMic: boolean }): Promise<PadInfo> {
     const next = { ...requirePad(this.pads, slot), muteMic }
     this.pads = this.pads.map((current, index) => (index === slot ? next : current))
-    this.emit('pads', clonePads(this.pads))
+    this.emit('pads', this.shownPads())
     return clonePad(next)
   }
 
@@ -247,7 +248,7 @@ export class FakeEngineApi implements EngineApi {
   private endVoice(slot: number): void {
     if (!this.voices.has(slot)) return
     this.stopVoice(slot)
-    this.emit('playback', { ...this.playback })
+    this.emit('playback', this.shownPlayback())
   }
 
   /** Stops a pad wherever it plays: over other sounds, or alone. */
@@ -276,7 +277,7 @@ export class FakeEngineApi implements EngineApi {
   async importPad({ slot, path }: { slot: number; path: string }): Promise<PadInfo> {
     const name = cleanName(path) || `Pad ${slot + 1}`
     const pad = this.putSound(slot, name, 2.8, makePeaks(120, slot + 9, this.random))
-    this.emit('pads', clonePads(this.pads))
+    this.emit('pads', this.shownPads())
     return clonePad(pad)
   }
 
@@ -293,7 +294,7 @@ export class FakeEngineApi implements EngineApi {
     const next = { ...pad, name: name.trim() || own }
     if (next.name !== pad.name) this.noteTypedName(slot, next.name !== own)
     this.pads = this.pads.map((current, index) => (index === slot ? next : current))
-    this.emit('pads', clonePads(this.pads))
+    this.emit('pads', this.shownPads())
     return clonePad(next)
   }
 
@@ -306,7 +307,7 @@ export class FakeEngineApi implements EngineApi {
     const pad = requirePad(this.pads, slot)
     const next = { ...pad, volume: clamp(volume) }
     this.pads = this.pads.map((current, index) => (index === slot ? next : current))
-    this.emit('pads', clonePads(this.pads))
+    this.emit('pads', this.shownPads())
     return clonePad(next)
   }
 
@@ -314,7 +315,7 @@ export class FakeEngineApi implements EngineApi {
     const pad = requirePad(this.pads, slot)
     const next = { ...pad, hotkey }
     this.pads = this.pads.map((current, index) => (index === slot ? next : current))
-    this.emit('pads', clonePads(this.pads))
+    this.emit('pads', this.shownPads())
     return clonePad(next)
   }
 
@@ -322,7 +323,7 @@ export class FakeEngineApi implements EngineApi {
     this.endPad(slot)
     this.noteTypedName(slot, false)
     this.pads = this.pads.map((current, index) => (index === slot ? null : current))
-    this.emit('pads', clonePads(this.pads))
+    this.emit('pads', this.shownPads())
   }
 
   async beginKeyCapture(): Promise<void> {
@@ -510,8 +511,25 @@ export class FakeEngineApi implements EngineApi {
   }
 
   private emit<K extends EventName>(name: K, payload: EventPayloads[K]): void {
-    const sent = name === 'playback' ? this.withVoices(payload as Playback) : payload
-    this.listeners.get(name)?.forEach((handler) => handler(sent as never))
+    this.listeners.get(name)?.forEach((handler) => handler(payload as never))
+  }
+
+  /** Like the real engine, each reading of settings, pads or playback has a higher number than the one before. */
+  private nextReading(): number {
+    this.readings += 1
+    return this.readings
+  }
+
+  private shownSettings(): ShownSettings {
+    return { ...cloneSettings(this.settings), number: this.nextReading() }
+  }
+
+  private shownPads(): ShownPads {
+    return { number: this.nextReading(), pads: clonePads(this.pads) }
+  }
+
+  private shownPlayback(): ShownPlayback {
+    return { ...this.withVoices(this.playback), number: this.nextReading() }
   }
 
   private tickMeters(): void {
@@ -550,7 +568,7 @@ export class FakeEngineApi implements EngineApi {
 
   private setSaveArmed(saveArmed: boolean): void {
     this.playback = { ...this.playback, saveArmed }
-    this.emit('playback', { ...this.playback })
+    this.emit('playback', this.shownPlayback())
   }
 
   /** Plays for as long as the sound lasts, like the real engine. */
@@ -561,7 +579,7 @@ export class FakeEngineApi implements EngineApi {
     this.clipHolding = true
     if (this.sendingTimer !== null) window.clearTimeout(this.sendingTimer)
     this.sendingTimer = window.setTimeout(() => this.endSending(), seconds * 1000)
-    this.emit('playback', { ...this.playback })
+    this.emit('playback', this.shownPlayback())
     this.recomputeTalk()
   }
 
@@ -569,7 +587,7 @@ export class FakeEngineApi implements EngineApi {
     if (this.sendingTimer !== null) window.clearTimeout(this.sendingTimer)
     this.sendingTimer = null
     this.playback = { ...this.playback, sending: false, pad: null }
-    this.emit('playback', { ...this.playback })
+    this.emit('playback', this.shownPlayback())
     this.releaseClipAfterTail()
   }
 

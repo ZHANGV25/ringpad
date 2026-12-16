@@ -32,14 +32,14 @@ describe('play mode in the pad sheet', () => {
       await waitFor(() => expect(within(sheet).getByRole('tab', { name: label }).getAttribute('aria-selected')).toBe('true'))
       expect(within(sheet).getByRole('status').textContent).toBe(MODE_HINTS[mode])
     }
-    expect((await api.getSnapshot()).pads[0]?.mode).toBe('restart')
+    expect((await api.getSnapshot()).pads.pads[0]?.mode).toBe('restart')
   })
 
   it('moves between modes with the arrow keys', async () => {
     const api = await renderApp(await withPads(makeApi(), [0]))
     const sheet = openSheet(1)
     fireEvent.keyDown(within(sheet).getByRole('tablist', { name: 'Play mode' }), { key: 'ArrowRight' })
-    await waitFor(async () => expect((await api.getSnapshot()).pads[0]?.mode).toBe('overlap'))
+    await waitFor(async () => expect((await api.getSnapshot()).pads.pads[0]?.mode).toBe('overlap'))
   })
 })
 

@@ -17,6 +17,7 @@ use crate::changes::Newest;
 use crate::dto::{ClipInfo, EngineStatus, ShownStatus};
 use crate::pads_store::PadsStore;
 use crate::paths::AppPaths;
+use crate::readings::Readings;
 use crate::settings::{Settings, SourceSetting};
 
 /// Shared application state managed by Tauri.
@@ -45,6 +46,8 @@ pub struct AppState {
     pub talk: Mutex<crate::talk::TalkController>,
     /// The newest change of each value the web view sends in a row.
     pub newest: Newest,
+    /// Numbers the settings, pads and playback the window is told.
+    pub readings: Readings,
 }
 
 /// Runtime pieces that must be stopped explicitly.
@@ -137,6 +140,7 @@ impl AppState {
             }),
             talk: Mutex::new(talk),
             newest: Newest::default(),
+            readings: Readings::default(),
         }
     }
 }

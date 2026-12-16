@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::dto::{self, PadInfo, Playback, ShownStatus, TalkState};
+use crate::dto::{self, PadInfo, Playback, ShownPads, ShownPlayback, ShownStatus, TalkState};
 use crate::runtime::AppState;
 use crate::settings;
 use crate::shown_status::show_status;
@@ -35,11 +35,21 @@ pub struct LivePayload {
     pub peaks: Vec<f32>,
 }
 
-/// Emits current playback.
+/// Emits current playback. Read and sent in one go, as the pads are.
 pub fn emit_playback(app: &AppHandle, state: &AppState) {
     if let Ok(session) = state.runtime.session.lock() {
-        emit(app, "playback", playback_from_session(&session));
+        emit(app, "playback", shown_playback(state, &session));
     }
+}
+
+/// Playback as it is now, numbered for the window (see [`crate::readings`]).
+pub fn read_playback(state: &AppState) -> Result<ShownPlayback, String> {
+    let session = state.runtime.session.lock().map_err(lock_error)?;
+    Ok(shown_playback(state, &session))
+}
+
+fn shown_playback(state: &AppState, session: &ringpad_core::actions::Session) -> ShownPlayback {
+    state.readings.playback(playback_from_session(session))
 }
 
 /// Tells the window about the talk state. Call it while the talk controller is still locked, so the
@@ -147,10 +157,23 @@ pub fn save_pad_metadata(
 /// sent is then always the newest.
 pub fn emit_pads(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let session = state.runtime.session.lock().map_err(lock_error)?;
-    let store = state.pads_store.lock().map_err(lock_error)?.clone();
-    let pads = dto::pads_info(&session.pads, &store, session.handle.rate());
-    emit(app, "pads", pads);
+    emit(app, "pads", shown_pads(state, &session)?);
     Ok(())
+}
+
+/// The pads as they are now, numbered for the window (see [`crate::readings`]).
+pub fn read_pads(state: &AppState) -> Result<ShownPads, String> {
+    let session = state.runtime.session.lock().map_err(lock_error)?;
+    shown_pads(state, &session)
+}
+
+fn shown_pads(
+    state: &AppState,
+    session: &ringpad_core::actions::Session,
+) -> Result<ShownPads, String> {
+    let store = state.pads_store.lock().map_err(lock_error)?;
+    let pads = dto::pads_info(&session.pads, &store, session.handle.rate());
+    Ok(state.readings.pads(pads))
 }
 
 /// Returns one filled pad.

@@ -140,17 +140,28 @@ export interface TalkState {
   blocked: string | null
 }
 
+/**
+ * Settings, pads and playback carry a number that goes up with each reading of any of them: of two
+ * settings, the one with the higher number is the newer, and so on.
+ */
+export type ShownSettings = Settings & { number: number }
+export type ShownPlayback = Playback & { number: number }
+export interface ShownPads {
+  number: number
+  pads: Array<PadInfo | null>
+}
+
 export interface Snapshot {
   /** This page's number. The backend counts up, so it can tell a closed window's changes from a newer one's. */
   page: number
   version: string
   backend: string
   status: ShownStatus
-  settings: Settings
+  settings: ShownSettings
   devices: DeviceInfo[]
   clip: ClipInfo | null
-  pads: Array<PadInfo | null>
-  playback: Playback
+  pads: ShownPads
+  playback: ShownPlayback
   virtualCaptureHint: string | null
   talk: TalkState
 }

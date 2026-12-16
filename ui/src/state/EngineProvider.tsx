@@ -47,10 +47,7 @@ export function EngineProvider({ api: providedApi, children }: Props) {
   useEffect(() => {
     let disposed = false
     api.getSnapshot().then((snapshot) => {
-      if (!disposed) {
-        dispatch({ type: 'snapshot', snapshot })
-        applyTheme(snapshot.settings.theme)
-      }
+      if (!disposed) dispatch({ type: 'snapshot', snapshot })
     }).catch((error: unknown) => {
       dispatch({ type: 'error', id: noticeIdRef.current++, message: messageFromError(error) })
     })
@@ -76,16 +73,19 @@ export function EngineProvider({ api: providedApi, children }: Props) {
       api.onPlayback((playback) => dispatch({ type: 'playback', playback })),
       api.onTalk((talk) => dispatch({ type: 'talk', talk })),
       api.onDevices((devices) => dispatch({ type: 'devices', devices })),
-      api.onSettings((settings) => {
-        dispatch({ type: 'settings', settings })
-        applyTheme(settings.theme)
-      }),
+      api.onSettings((settings) => dispatch({ type: 'settings', settings })),
       api.onError(({ message }) => notice(message)),
     ]
     return () => {
       unsubscribers.forEach((unsubscribe) => unsubscribe())
     }
   }, [api, signals])
+
+  // From the settings kept, so a snapshot that comes late never brings an older theme back.
+  const theme = state.settings?.theme
+  useEffect(() => {
+    if (theme) applyTheme(theme)
+  }, [theme])
 
   const value = useMemo<EngineContextValue>(() => ({ api, state, dispatch }), [api, state])
 

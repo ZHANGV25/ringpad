@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::command_support::{emit_status, emit_talk, playback_from_session, LivePayload};
-use crate::dto::{self, Playback};
+use crate::dto;
 use crate::runtime::AppState;
 use crate::shown_status::tick_status;
 
@@ -18,7 +18,6 @@ pub fn start(app: AppHandle) {
 }
 
 fn pump_loop(app: AppHandle) {
-    let mut last_playback = None::<Playback>;
     let mut live = Vec::<f32>::new();
     let mut next_live = Instant::now();
     let mut next_status = Instant::now();
@@ -37,7 +36,7 @@ fn pump_loop(app: AppHandle) {
             Ok(settings) => settings.history_seconds,
             Err(_) => 30.0,
         };
-        let (meters, playback, newest_peak, live_len) = {
+        let (meters, playback, changed, newest_peak, live_len) = {
             let Ok(mut session) = state.runtime.session.lock() else {
                 continue;
             };
@@ -45,19 +44,19 @@ fn pump_loop(app: AppHandle) {
             session.handle.collect_garbage();
             let meters = dto::Meters::from(session.handle.meters());
             let playback = playback_from_session(&session);
+            let changed = state.readings.changed_playback(playback);
             let history = session.handle.history().last(4_800);
             let peak = dto::peaks(&history, 1).into_iter().next().unwrap_or(0.0);
             let live_len = (session.handle.rate() as f32 * history_seconds / 4_800.0)
                 .round()
                 .max(1.0) as usize;
-            (meters, playback, peak, live_len)
+            (meters, playback, changed, peak, live_len)
         };
         if window_awake {
             let _ = app.emit("meters", meters);
         }
-        if last_playback != Some(playback) {
-            last_playback = Some(playback);
-            let _ = app.emit("playback", playback);
+        if let Some(changed) = changed {
+            let _ = app.emit("playback", changed);
         }
         if let Ok(mut talk) = state.talk.lock() {
             if let Some(talk) = talk.tick(crate::commands::now_seconds(), playback.sending) {
