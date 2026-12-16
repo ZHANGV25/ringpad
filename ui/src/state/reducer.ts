@@ -3,6 +3,7 @@ import type {
   ClipInfo,
   DeviceInfo,
   PadInfo,
+  ShownClip,
   ShownPads,
   ShownPlayback,
   ShownSettings,
@@ -24,6 +25,8 @@ export interface EngineState {
   settings: ShownSettings | null
   devices: DeviceInfo[]
   clip: ClipInfo | null
+  /** The number the clip came with. */
+  clipNumber: number
   pads: Array<PadInfo | null>
   /** The number the pads came with. */
   padsNumber: number
@@ -38,7 +41,7 @@ export type EngineAction =
   | { type: 'status'; status: ShownStatus }
   | { type: 'settings'; settings: ShownSettings }
   | { type: 'devices'; devices: DeviceInfo[] }
-  | { type: 'clip'; clip: ClipInfo }
+  | { type: 'clip'; clip: ShownClip }
   | { type: 'pads'; pads: ShownPads }
   | { type: 'playback'; playback: ShownPlayback }
   | { type: 'talk'; talk: ShownTalk }
@@ -53,6 +56,7 @@ export const initialEngineState: EngineState = {
   settings: null,
   devices: [],
   clip: null,
+  clipNumber: 0,
   pads: Array.from({ length: 8 }, () => null),
   padsNumber: 0,
   playback: { number: 0, sending: false, previewing: false, saveArmed: false },
@@ -73,25 +77,28 @@ function withPads(state: EngineState, next: ShownPads): EngineState {
   return next.number < state.padsNumber ? state : { ...state, pads: next.pads, padsNumber: next.number }
 }
 
+function withClip(state: EngineState, next: ShownClip): EngineState {
+  return next.number < state.clipNumber ? state : { ...state, clip: next.clip, clipNumber: next.number }
+}
+
 export function engineReducer(state: EngineState, action: EngineAction): EngineState {
   switch (action.type) {
-    case 'snapshot':
-      return withPads(
-        {
-          ...state,
-          loaded: true,
-          version: action.snapshot.version,
-          backend: action.snapshot.backend,
-          status: newest(state.status, action.snapshot.status),
-          settings: newest(state.settings, action.snapshot.settings),
-          devices: action.snapshot.devices,
-          clip: action.snapshot.clip,
-          playback: newest(state.playback, action.snapshot.playback),
-          talk: newest(state.talk, action.snapshot.talk),
-          virtualCaptureHint: action.snapshot.virtualCaptureHint,
-        },
-        action.snapshot.pads,
-      )
+    case 'snapshot': {
+      const { snapshot } = action
+      const loaded: EngineState = {
+        ...state,
+        loaded: true,
+        version: snapshot.version,
+        backend: snapshot.backend,
+        status: newest(state.status, snapshot.status),
+        settings: newest(state.settings, snapshot.settings),
+        devices: snapshot.devices,
+        playback: newest(state.playback, snapshot.playback),
+        talk: newest(state.talk, snapshot.talk),
+        virtualCaptureHint: snapshot.virtualCaptureHint,
+      }
+      return withClip(withPads(loaded, snapshot.pads), snapshot.clip)
+    }
     case 'status':
       return { ...state, status: newest(state.status, action.status) }
     case 'settings':
@@ -99,7 +106,7 @@ export function engineReducer(state: EngineState, action: EngineAction): EngineS
     case 'devices':
       return { ...state, devices: action.devices }
     case 'clip':
-      return { ...state, clip: action.clip }
+      return withClip(state, action.clip)
     case 'pads':
       return withPads(state, action.pads)
     case 'playback':

@@ -37,9 +37,9 @@ pub async fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String
     read_snapshot(&state, devices)
 }
 
-/// Everything the window shows, with these devices. Settings, pads, playback and the talk state are
-/// numbered as they are read, so the window can tell them from the older ones of an event that comes
-/// later.
+/// Everything the window shows, with these devices. Settings, pads, playback, the talk state and the
+/// clip are numbered as they are read, so the window can tell them from the older ones of an event
+/// that comes later.
 fn read_snapshot(
     state: &AppState,
     devices_raw: Vec<ringpad_windows::DeviceInfo>,
@@ -62,7 +62,7 @@ fn read_snapshot(
         status,
         settings,
         devices,
-        clip: state.last_clip.lock().map_err(lock_error)?.clone(),
+        clip: command_support::read_clip(state)?,
         pads,
         playback,
         virtual_capture_hint,
@@ -171,8 +171,8 @@ pub async fn grab_clip(app: AppHandle, state: State<'_, AppState>) -> Result<Cli
             };
             let id = next_clip_id(&state);
             let info = dto::clip_info(&clip, 48_000, path.as_deref(), &id);
-            *state.last_clip.lock().map_err(lock_error)? = Some(info.clone());
-            emit(&app, "clip", info.clone());
+            let shown = command_support::keep_clip(&state, info.clone())?;
+            emit(&app, "clip", shown);
             emit_playback(&app, &state);
             Ok(info)
         }
@@ -544,6 +544,9 @@ mod tests {
         assert!(talk.number > before.talk.number);
         assert!(pads.number > before.pads.number);
         assert!(playback.number > before.playback.number);
+        assert_eq!(before.clip.clip, None);
+        let clip = command_support::keep_clip(&state, clip_info("clip-1")).expect("clip");
+        assert!(clip.number > before.clip.number);
 
         let after = read_snapshot(&state, Vec::new()).expect("snapshot");
         assert_eq!(after.settings.settings.grab_seconds, 9.0);
@@ -552,5 +555,42 @@ mod tests {
         assert!(after.talk.number > talk.number);
         assert!(after.pads.number > pads.number);
         assert!(after.playback.number > playback.number);
+        assert_eq!(after.clip.clip, clip.clip);
+        assert!(after.clip.number > clip.number);
+    }
+
+    /// Two clips grabbed at once: the one kept last has the higher number, whichever was told
+    /// first, and the window ends at the clip a snapshot would show.
+    #[test]
+    fn the_clip_kept_last_has_the_higher_number() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = state_in(dir.path());
+        let kept: Vec<_> = std::thread::scope(|scope| {
+            let grabs: Vec<_> = (0..8)
+                .map(|grab| {
+                    let state = &state;
+                    scope.spawn(move || {
+                        let id = format!("clip-{grab}");
+                        command_support::keep_clip(state, clip_info(&id)).expect("clip")
+                    })
+                })
+                .collect();
+            grabs
+                .into_iter()
+                .map(|grab| grab.join().expect("grab"))
+                .collect()
+        });
+        let shown = kept.iter().max_by_key(|clip| clip.number).expect("shown");
+        let now = command_support::read_clip(&state).expect("clip");
+        assert_eq!(now.clip, shown.clip);
+    }
+
+    fn clip_info(id: &str) -> ClipInfo {
+        ClipInfo {
+            id: id.to_string(),
+            seconds: 1.0,
+            peaks: Vec::new(),
+            saved_path: None,
+        }
     }
 }

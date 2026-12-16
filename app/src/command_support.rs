@@ -7,7 +7,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::dto::{
-    self, PadInfo, Playback, ShownPads, ShownPlayback, ShownStatus, ShownTalk, TalkState,
+    self, ClipInfo, PadInfo, Playback, ShownClip, ShownPads, ShownPlayback, ShownStatus, ShownTalk,
+    TalkState,
 };
 use crate::runtime::AppState;
 use crate::settings;
@@ -65,6 +66,20 @@ pub fn emit_talk(app: &AppHandle, state: &AppState, talk: TalkState) {
 pub fn read_talk(state: &AppState) -> Result<ShownTalk, String> {
     let mut talk = state.talk.lock().map_err(lock_error)?;
     Ok(state.readings.talk(talk.told()))
+}
+
+/// Keeps a clip just grabbed as the last one, numbered for the window in the same turn (see
+/// [`crate::readings`]), so of two grabs the one kept last is the one the window keeps.
+pub fn keep_clip(state: &AppState, clip: ClipInfo) -> Result<ShownClip, String> {
+    let mut last = state.last_clip.lock().map_err(lock_error)?;
+    *last = Some(clip.clone());
+    Ok(state.readings.clip(Some(clip)))
+}
+
+/// The last clip as it is now, numbered for the window (see [`crate::readings`]).
+pub fn read_clip(state: &AppState) -> Result<ShownClip, String> {
+    let last = state.last_clip.lock().map_err(lock_error)?;
+    Ok(state.readings.clip(last.clone()))
 }
 
 /// Emits an error event.

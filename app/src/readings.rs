@@ -1,4 +1,4 @@
-//! Settings, pads, playback and the talk state on their way to the window.
+//! Settings, pads, playback, the talk state and the clip on their way to the window.
 //!
 //! They get there in events, and in the snapshot a page asks for when it opens. The two can arrive
 //! the wrong way round: a snapshot read before a change can come after the change's event. So each
@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::dto::{
-    PadInfo, Playback, ShownPads, ShownPlayback, ShownSettings, ShownTalk, TalkState,
+    ClipInfo, PadInfo, Playback, ShownClip, ShownPads, ShownPlayback, ShownSettings, ShownTalk,
+    TalkState,
 };
 use crate::settings::Settings;
 
@@ -71,6 +72,14 @@ impl Readings {
         }
     }
 
+    /// The last clip, read or kept while its lock is held, as it still is.
+    pub fn clip(&self, clip: Option<ClipInfo>) -> ShownClip {
+        ShownClip {
+            number: self.next(),
+            clip,
+        }
+    }
+
     fn next(&self) -> u64 {
         self.count.fetch_add(1, Ordering::Relaxed) + 1
     }
@@ -107,6 +116,7 @@ mod tests {
             readings.pads(vec![None; PAD_COUNT]).number,
             readings.playback(playback(false)).number,
             readings.talk(talk()).number,
+            readings.clip(None).number,
             readings.settings(Settings::default()).number,
         ];
         assert!(

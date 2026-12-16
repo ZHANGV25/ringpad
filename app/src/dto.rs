@@ -217,6 +217,16 @@ pub struct ShownTalk {
     pub talk: TalkState,
 }
 
+/// The last clip grabbed on its way to the window, numbered as [`crate::readings`] says. `None`
+/// before the first.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShownClip {
+    /// Higher on a later reading.
+    pub number: u64,
+    /// What is shown.
+    pub clip: Option<ClipInfo>,
+}
+
 /// Snapshot returned at UI startup.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -234,7 +244,7 @@ pub struct Snapshot {
     /// Audio devices.
     pub devices: Vec<DeviceInfo>,
     /// Current clip.
-    pub clip: Option<ClipInfo>,
+    pub clip: ShownClip,
     /// Pads by zero-based slot.
     pub pads: ShownPads,
     /// Playback state.
@@ -469,6 +479,34 @@ mod tests {
         assert_eq!(
             serde_json::to_value(talk).expect("json"),
             serde_json::json!({ "number": 7, "micOpen": false, "holding": ["v"], "blocked": null })
+        );
+    }
+
+    #[test]
+    fn the_shown_clip_has_its_number_next_to_it_also_before_the_first() {
+        let none = ShownClip {
+            number: 8,
+            clip: None,
+        };
+        assert_eq!(
+            serde_json::to_value(none).expect("json"),
+            serde_json::json!({ "number": 8, "clip": null })
+        );
+        let clip = ShownClip {
+            number: 9,
+            clip: Some(ClipInfo {
+                id: "clip-1".to_string(),
+                seconds: 2.0,
+                peaks: vec![0.5],
+                saved_path: None,
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(clip).expect("json"),
+            serde_json::json!({
+                "number": 9,
+                "clip": { "id": "clip-1", "seconds": 2.0, "peaks": [0.5], "savedPath": null }
+            })
         );
     }
 }

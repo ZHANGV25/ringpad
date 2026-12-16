@@ -42,9 +42,9 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 
 `Playback`: `sending`, `previewing`, `saveArmed`, `pad` (a 0-based pad being sent, or `null` when the clip is or nothing is), `padsPlaying` (eight booleans by slot: every pad sounding now, several when pads overlap). While the clip is going out `pad` is `null` even if pads play over it.
 
-`ShownSettings`, `ShownPlayback`, `ShownTalk`: `Settings`, `Playback` or `TalkState` with a `number` next to the rest. `ShownPads`: `{ number, pads }`, with `pads` as `(PadInfo | null)[]`. The number goes up with each reading of any of them, taken under the lock the value is read under. A snapshot can arrive after the event of a newer reading, so the UI keeps the one with the higher number of each, as it does for the status.
+`ShownSettings`, `ShownPlayback`, `ShownTalk`: `Settings`, `Playback` or `TalkState` with a `number` next to the rest. `ShownPads`: `{ number, pads }`, with `pads` as `(PadInfo | null)[]`. `ShownClip`: `{ number, clip }`, with `clip` as the last `ClipInfo` grabbed, or `null` before the first. The number goes up with each reading of any of them, taken under the lock the value is read under. A snapshot can arrive after the event of a newer reading, so the UI keeps the one with the higher number of each, as it does for the status.
 
-`Snapshot`: page, version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk. `page` is the number of the page that asked; see `order` under `set_pad_volume`. `status` is a `ShownStatus`; `settings`, `pads`, `playback` and `talk` are a `ShownSettings`, `ShownPads`, `ShownPlayback` and `ShownTalk`.
+`Snapshot`: page, version, backend, status, settings, devices, clip, pads, playback, virtualCaptureHint, talk. `page` is the number of the page that asked; see `order` under `set_pad_volume`. `status` is a `ShownStatus`; `settings`, `pads`, `playback`, `talk` and `clip` are a `ShownSettings`, `ShownPads`, `ShownPlayback`, `ShownTalk` and `ShownClip`.
 
 `CableInstall`: `installed | declined | needsRestart`.
 
@@ -83,7 +83,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `status: ShownStatus`
 - `meters: Meters`
 - `live: { peaks: number[] }`
-- `clip: ClipInfo`
+- `clip: ShownClip`, after each grab.
 - `pads: ShownPads`
 - `playback: ShownPlayback`
 - `devices: DeviceInfo[]`

@@ -18,6 +18,12 @@ function Talk() {
   return <p>{talk.micOpen ? 'mic on' : 'mic off'}</p>
 }
 
+function Clip() {
+  const { loaded, clip } = useEngine().state
+  if (!loaded) return <p>loading</p>
+  return <p>{clip ? `clip of ${clip.seconds} s` : 'no clip'}</p>
+}
+
 function Board() {
   const { loaded, settings, pads, playback } = useEngine().state
   if (!loaded || !settings) return <p>loading</p>
@@ -76,6 +82,27 @@ describe('the talk state in the window', () => {
     expect(screen.getByText('mic on')).toBeTruthy()
     act(() => api.simulateKeyUp('f10'))
     expect(screen.getByText('mic off')).toBeTruthy()
+  })
+})
+
+describe('the clip in the window', () => {
+  it('stays the newest one when the snapshot was read before it and arrives after it', async () => {
+    const { api, arrive } = await openWindow(<Clip />)
+    await act(async () => void (await api.grabClip()))
+    await arrive()
+    expect(screen.getByText('clip of 5 s')).toBeTruthy()
+  })
+
+  it('comes from the snapshot when that is the newer one', async () => {
+    const { api, arrive } = await openWindow(<Clip />)
+    await act(async () => void (await api.grabClip()))
+    await arrive(await api.getSnapshot())
+    expect(screen.getByText('clip of 5 s')).toBeTruthy()
+    await act(async () => {
+      await api.updateSettings({ patch: { grabSeconds: 9 } })
+      await api.grabClip()
+    })
+    expect(screen.getByText('clip of 9 s')).toBeTruthy()
   })
 })
 

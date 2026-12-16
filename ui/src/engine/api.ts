@@ -9,6 +9,7 @@ import type {
   PlayMode,
   Settings,
   SettingsPatch,
+  ShownClip,
   ShownPads,
   ShownPlayback,
   ShownSettings,
@@ -62,7 +63,7 @@ export interface EngineApi {
   onStatus(handler: (status: ShownStatus) => void): Unsubscribe
   onMeters(handler: (meters: Meters) => void): Unsubscribe
   onLive(handler: (payload: { peaks: number[] }) => void): Unsubscribe
-  onClip(handler: (clip: ClipInfo) => void): Unsubscribe
+  onClip(handler: (clip: ShownClip) => void): Unsubscribe
   onPads(handler: (pads: ShownPads) => void): Unsubscribe
   onPlayback(handler: (playback: ShownPlayback) => void): Unsubscribe
   onDevices(handler: (devices: DeviceInfo[]) => void): Unsubscribe
