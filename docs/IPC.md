@@ -70,7 +70,7 @@ Talk settings and defaults: `micMode` `open`; `pressTalkKeys` `off`; `gameTalkKe
 - `order` is `{ page, count }`: `page` is the number from the page's snapshot, which grows each time a page opens, and `count` grows with every `set_pad_volume` and `update_settings` the page sends. Commands run side by side, so a later one can arrive first, also one from a window that was opened again; the backend keeps the newest value of each pad volume and each setting (`app/src/changes.rs`). The UI sends every change at once and never holds one back, because what waits in the web view is lost when the window closes. While a slider is dragged the backend skips the values that a newer one overtook.
 - `set_pad_mute_mic({ slot, muteMic }) -> PadInfo`: also takes effect for the pad while it sounds.
 - `clear_pad({ slot })`
-- `begin_key_capture()`
+- `begin_key_capture()`: the next key pressed goes to `key-captured` instead of what it is bound to, until `cancel_key_capture()` or the window closes.
 - `cancel_key_capture()`
 - `play_test_tone()`
 - `open_external({ url })`
