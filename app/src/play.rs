@@ -25,7 +25,8 @@ struct Begun {
 /// Plays `sound`, after the talk key when that is on, or stops a pad that a second press stops. With
 /// audio stopped it does nothing: the status says why it is quiet.
 pub fn play(app: &AppHandle, state: &AppState, sound: Sound) -> Result<(), String> {
-    let Some(Begun { asked, wait }) = begin(state, sound, |talk| emit_talk(app, talk))? else {
+    let Some(Begun { asked, wait }) = begin(state, sound, |talk| emit_talk(app, state, talk))?
+    else {
         emit_playback(app, state);
         return Ok(());
     };

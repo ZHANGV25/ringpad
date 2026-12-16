@@ -6,7 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::dto::{self, PadInfo, Playback, ShownPads, ShownPlayback, ShownStatus, TalkState};
+use crate::dto::{
+    self, ClipInfo, PadInfo, Playback, ShownClip, ShownDevices, ShownPads, ShownPlayback,
+    ShownStatus, ShownTalk, TalkState,
+};
 use crate::runtime::AppState;
 use crate::settings;
 use crate::shown_status::show_status;
@@ -52,10 +55,31 @@ fn shown_playback(state: &AppState, session: &ringpad_core::actions::Session) ->
     state.readings.playback(playback_from_session(session))
 }
 
-/// Tells the window about the talk state. Call it while the talk controller is still locked, so the
-/// last state sent is the newest one. The mic itself does not wait for this.
-pub fn emit_talk(app: &AppHandle, talk: TalkState) {
-    emit(app, "talk", talk);
+/// Tells the window about the talk state, numbered (see [`crate::readings`]). Call it while the talk
+/// controller is still locked, so a later state has the higher number. The mic itself does not wait
+/// for this.
+pub fn emit_talk(app: &AppHandle, state: &AppState, talk: TalkState) {
+    emit(app, "talk", state.readings.talk(talk));
+}
+
+/// The talk state as it is now, numbered for a window that asks (see [`crate::readings`]).
+pub fn read_talk(state: &AppState) -> Result<ShownTalk, String> {
+    let mut talk = state.talk.lock().map_err(lock_error)?;
+    Ok(state.readings.talk(talk.told()))
+}
+
+/// Keeps a clip just grabbed as the last one, numbered for the window in the same turn (see
+/// [`crate::readings`]), so of two grabs the one kept last is the one the window keeps.
+pub fn keep_clip(state: &AppState, clip: ClipInfo) -> Result<ShownClip, String> {
+    let mut last = state.last_clip.lock().map_err(lock_error)?;
+    *last = Some(clip.clone());
+    Ok(state.readings.clip(Some(clip)))
+}
+
+/// The last clip as it is now, numbered for the window (see [`crate::readings`]).
+pub fn read_clip(state: &AppState) -> Result<ShownClip, String> {
+    let last = state.last_clip.lock().map_err(lock_error)?;
+    Ok(state.readings.clip(last.clone()))
 }
 
 /// Emits an error event.
@@ -239,6 +263,24 @@ pub fn on_devices_changed(app: &AppHandle, state: &AppState) {
     if restarted.is_some() {
         show_status(state, |status| emit_status(app, status));
         emit_playback(app, state);
+    }
+}
+
+/// Windows' devices as they are now, numbered for the window (see [`crate::readings`]), with the
+/// list as read.
+pub fn read_devices(
+    state: &AppState,
+) -> Result<(ShownDevices, Vec<ringpad_windows::DeviceInfo>), String> {
+    let list = || ringpad_windows::devices::list_devices().map_err(string_error);
+    state.readings.devices(list)
+}
+
+/// Reads Windows' devices and tells the window. A list read earlier, such as the device watcher's,
+/// can be older than one a command read since, so it is read again here, in turn.
+pub fn emit_devices(app: &AppHandle, state: &AppState) {
+    match read_devices(state) {
+        Ok((devices, _)) => emit(app, "devices", devices),
+        Err(error) => log::warn!("listing devices failed: {error}"),
     }
 }
 

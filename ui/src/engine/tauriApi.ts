@@ -15,12 +15,14 @@ import type {
   PlayMode,
   Settings,
   SettingsPatch,
+  ShownClip,
+  ShownDevices,
   ShownPads,
   ShownPlayback,
   ShownSettings,
   ShownStatus,
+  ShownTalk,
   Snapshot,
-  TalkState,
 } from './types'
 
 function command<T>(name: string, args?: Record<string, unknown>): Promise<T> {
@@ -104,14 +106,14 @@ export const tauriApi: EngineApi = {
   onStatus: (handler: (status: ShownStatus) => void) => event('status', handler),
   onMeters: (handler: (meters: Meters) => void) => event('meters', handler),
   onLive: (handler: (payload: { peaks: number[] }) => void) => event('live', handler),
-  onClip: (handler: (clip: ClipInfo) => void) => event('clip', handler),
+  onClip: (handler: (clip: ShownClip) => void) => event('clip', handler),
   onPads: (handler: (pads: ShownPads) => void) => event('pads', handler),
   onPlayback: (handler: (playback: ShownPlayback) => void) => event('playback', handler),
-  onDevices: (handler: (devices: DeviceInfo[]) => void) => event('devices', handler),
+  onDevices: (handler: (devices: ShownDevices) => void) => event('devices', handler),
   onSettings: (handler: (settings: ShownSettings) => void) => event('settings', handler),
   onKeyCaptured: (handler: (payload: { key: string }) => void) => event('key-captured', handler),
   onError: (handler: (payload: { message: string }) => void) => event('error', handler),
-  onTalk: (handler: (talk: TalkState) => void) => event('talk', handler),
+  onTalk: (handler: (talk: ShownTalk) => void) => event('talk', handler),
   onFileDrop(handler: (eventPayload: FileDropEvent) => void): Unsubscribe {
     return normalizeAsyncUnlisten(
       getCurrentWebview().onDragDropEvent((eventPayload) => handler(dragEvent(eventPayload.payload))),

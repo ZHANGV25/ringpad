@@ -60,7 +60,7 @@ fn pump_loop(app: AppHandle) {
         }
         if let Ok(mut talk) = state.talk.lock() {
             if let Some(talk) = talk.tick(crate::commands::now_seconds(), playback.sending) {
-                emit_talk(&app, talk);
+                emit_talk(&app, state.inner(), talk);
             }
         }
         if Instant::now() >= next_live {

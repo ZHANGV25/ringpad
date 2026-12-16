@@ -8,7 +8,7 @@ use ringpad_core::delayed::Sound;
 use ringpad_windows::HotkeyEvent;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::command_support::{emit_talk, lock_error, KeyCapturedPayload};
+use crate::command_support::{emit, emit_talk, keep_clip, lock_error, KeyCapturedPayload};
 use crate::commands;
 use crate::dto::TalkState;
 use crate::play;
@@ -73,7 +73,7 @@ pub fn key_action(
 fn hotkey_loop(app: AppHandle, rx: mpsc::Receiver<HotkeyEvent>) {
     while let Ok(event) = rx.recv() {
         let state = app.state::<AppState>();
-        match route(state.inner(), &event, |talk| emit_talk(&app, talk)) {
+        match route(state.inner(), &event, |talk| emit_talk(&app, &state, talk)) {
             Ok(None) => {}
             Ok(Some(Press::Captured)) => {
                 let _ = app.emit("key-captured", KeyCapturedPayload { key: event.key });
@@ -161,10 +161,7 @@ fn handle_grab(app: &AppHandle, state: &AppState) -> Result<(), String> {
                 session.handle.current_send_clip()
             };
             let info = crate::dto::clip_info(&clip, 48_000, path.as_deref(), "clip-hotkey");
-            if let Ok(mut last_clip) = state.last_clip.lock() {
-                *last_clip = Some(info.clone());
-            }
-            let _ = app.emit("clip", info);
+            emit(app, "clip", keep_clip(state, info)?);
             Ok(())
         }
         ringpad_core::actions::ActionEvent::NothingHeard { seconds } => Err(format!(
@@ -186,7 +183,7 @@ fn handle_stop(app: &AppHandle, state: &AppState) -> Result<(), String> {
     drop(session);
     if let Ok(mut talk) = state.talk.lock() {
         if let Some(talk) = talk.stop() {
-            emit_talk(app, talk);
+            emit_talk(app, state, talk);
         }
     }
     Ok(())

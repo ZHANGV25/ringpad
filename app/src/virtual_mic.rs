@@ -10,8 +10,8 @@ use ringpad_windows::{DeviceDirection, DeviceInfo, VirtualCable};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use crate::command_support::{emit, string_error};
-use crate::dto;
+use crate::command_support::{emit_devices, string_error};
+use crate::runtime::AppState;
 
 /// Folder under the resource directory that holds the unzipped VB-CABLE pack.
 pub const PACKAGE_DIR: &str = "vbcable";
@@ -62,9 +62,8 @@ pub async fn install_virtual_mic(app: AppHandle) -> Result<InstallOutcome, Strin
     .map_err(string_error)?;
     let listed = devices.as_deref().is_some_and(has_vb_cable);
     log::info!("VB-CABLE setup: {run:?}, cable listed: {listed}");
-    if let Some(devices) = devices {
-        let dto: Vec<_> = devices.into_iter().map(dto::DeviceInfo::from).collect();
-        emit(&app, "devices", dto);
+    if devices.is_some() {
+        emit_devices(&app, app.state::<AppState>().inner());
     }
     outcome(run, listed)
 }

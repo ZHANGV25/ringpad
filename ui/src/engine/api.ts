@@ -9,12 +9,14 @@ import type {
   PlayMode,
   Settings,
   SettingsPatch,
+  ShownClip,
+  ShownDevices,
   ShownPads,
   ShownPlayback,
   ShownSettings,
   ShownStatus,
+  ShownTalk,
   Snapshot,
-  TalkState,
 } from './types'
 
 export type Unsubscribe = () => void
@@ -62,14 +64,14 @@ export interface EngineApi {
   onStatus(handler: (status: ShownStatus) => void): Unsubscribe
   onMeters(handler: (meters: Meters) => void): Unsubscribe
   onLive(handler: (payload: { peaks: number[] }) => void): Unsubscribe
-  onClip(handler: (clip: ClipInfo) => void): Unsubscribe
+  onClip(handler: (clip: ShownClip) => void): Unsubscribe
   onPads(handler: (pads: ShownPads) => void): Unsubscribe
   onPlayback(handler: (playback: ShownPlayback) => void): Unsubscribe
-  onDevices(handler: (devices: DeviceInfo[]) => void): Unsubscribe
+  onDevices(handler: (devices: ShownDevices) => void): Unsubscribe
   onSettings(handler: (settings: ShownSettings) => void): Unsubscribe
   onKeyCaptured(handler: (payload: { key: string }) => void): Unsubscribe
   onError(handler: (payload: { message: string }) => void): Unsubscribe
-  onTalk(handler: (talk: TalkState) => void): Unsubscribe
+  onTalk(handler: (talk: ShownTalk) => void): Unsubscribe
   onFileDrop(handler: (event: FileDropEvent) => void): Unsubscribe
   dispose?(): void
 }

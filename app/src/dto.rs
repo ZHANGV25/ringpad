@@ -207,6 +207,35 @@ pub struct ShownPlayback {
     pub playback: Playback,
 }
 
+/// The talk state on its way to the window, numbered as [`crate::readings`] says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShownTalk {
+    /// Higher on a later reading.
+    pub number: u64,
+    /// What is shown.
+    #[serde(flatten)]
+    pub talk: TalkState,
+}
+
+/// Windows' audio devices on their way to the window, numbered as [`crate::readings`] says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShownDevices {
+    /// Higher on a later reading.
+    pub number: u64,
+    /// Every active device.
+    pub devices: Vec<DeviceInfo>,
+}
+
+/// The last clip grabbed on its way to the window, numbered as [`crate::readings`] says. `None`
+/// before the first.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShownClip {
+    /// Higher on a later reading.
+    pub number: u64,
+    /// What is shown.
+    pub clip: Option<ClipInfo>,
+}
+
 /// Snapshot returned at UI startup.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -222,9 +251,9 @@ pub struct Snapshot {
     /// Current settings.
     pub settings: ShownSettings,
     /// Audio devices.
-    pub devices: Vec<DeviceInfo>,
+    pub devices: ShownDevices,
     /// Current clip.
-    pub clip: Option<ClipInfo>,
+    pub clip: ShownClip,
     /// Pads by zero-based slot.
     pub pads: ShownPads,
     /// Playback state.
@@ -232,7 +261,7 @@ pub struct Snapshot {
     /// Virtual capture-side device hint.
     pub virtual_capture_hint: Option<String>,
     /// Current talk state.
-    pub talk: TalkState,
+    pub talk: ShownTalk,
 }
 
 impl From<ringpad_windows::DeviceInfo> for DeviceInfo {
@@ -444,5 +473,76 @@ mod tests {
         assert_eq!(json(playback.clone(), "number"), 6);
         assert_eq!(json(playback.clone(), "sending"), true);
         assert_eq!(json(playback, "pad"), 2);
+    }
+
+    #[test]
+    fn the_shown_talk_state_has_its_number_next_to_it() {
+        let talk = ShownTalk {
+            number: 7,
+            talk: TalkState {
+                mic_open: false,
+                holding: vec!["v".to_string()],
+                blocked: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(talk).expect("json"),
+            serde_json::json!({ "number": 7, "micOpen": false, "holding": ["v"], "blocked": null })
+        );
+    }
+
+    #[test]
+    fn the_shown_devices_have_their_number_next_to_them() {
+        let devices = ShownDevices {
+            number: 10,
+            devices: vec![DeviceInfo {
+                id: "speakers".to_string(),
+                name: "Speakers".to_string(),
+                direction: "output",
+                is_default: true,
+                virtual_cable: None,
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(devices).expect("json"),
+            serde_json::json!({
+                "number": 10,
+                "devices": [{
+                    "id": "speakers",
+                    "name": "Speakers",
+                    "direction": "output",
+                    "isDefault": true,
+                    "virtualCable": null
+                }]
+            })
+        );
+    }
+
+    #[test]
+    fn the_shown_clip_has_its_number_next_to_it_also_before_the_first() {
+        let none = ShownClip {
+            number: 8,
+            clip: None,
+        };
+        assert_eq!(
+            serde_json::to_value(none).expect("json"),
+            serde_json::json!({ "number": 8, "clip": null })
+        );
+        let clip = ShownClip {
+            number: 9,
+            clip: Some(ClipInfo {
+                id: "clip-1".to_string(),
+                seconds: 2.0,
+                peaks: vec![0.5],
+                saved_path: None,
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(clip).expect("json"),
+            serde_json::json!({
+                "number": 9,
+                "clip": { "id": "clip-1", "seconds": 2.0, "peaks": [0.5], "savedPath": null }
+            })
+        );
     }
 }

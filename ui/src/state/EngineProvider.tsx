@@ -41,7 +41,7 @@ export function EngineProvider({ api: providedApi, children }: Props) {
       dispatch({ type: 'error', id, message })
       window.setTimeout(() => dispatch({ type: 'clearError', id }), NOTICE_MS)
     }
-    return withReporting(providedApi ?? selectEngineApi(), report, (devices) => dispatch({ type: 'devices', devices }))
+    return withReporting(providedApi ?? selectEngineApi(), report)
   }, [providedApi])
 
   useEffect(() => {

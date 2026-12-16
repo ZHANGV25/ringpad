@@ -11,12 +11,12 @@ function sampleSnapshot(): Snapshot {
     backend: 'test',
     status: { number: 1, kind: 'running', sourceLabel: 'Discord' },
     settings: { ...DEFAULT_SETTINGS, firstRunDone: true, number: 2 },
-    devices: [],
-    clip: null,
+    devices: { number: 7, devices: [] },
+    clip: { number: 6, clip: null },
     pads: { number: 3, pads: makeEmptyPads() },
     playback: { number: 4, sending: false, previewing: false, saveArmed: false },
     virtualCaptureHint: null,
-    talk: { micOpen: true, holding: [], blocked: null },
+    talk: { number: 5, micOpen: true, holding: [], blocked: null },
   }
 }
 
@@ -65,16 +65,58 @@ describe('engineReducer', () => {
     expect(shown(engineReducer(show([7]), { type: 'snapshot', snapshot: newer }))).toEqual(expected(8))
   })
 
+  it('never lets an older talk state replace a newer one', () => {
+    const talk = (number: number) => ({ number, micOpen: number % 2 === 1, holding: [], blocked: null })
+    const show = (numbers: number[], from = initialEngineState) =>
+      numbers.reduce((state, number) => engineReducer(state, { type: 'talk', talk: talk(number) }), from)
+    expect(show([5, 7, 6]).talk).toEqual(talk(7))
+
+    const snapshot = { ...sampleSnapshot(), talk: talk(6) }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot }).talk).toEqual(talk(7))
+    const newer = { ...snapshot, talk: talk(8) }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot: newer }).talk).toEqual(talk(8))
+  })
+
+  it('never lets an older clip replace a newer one', () => {
+    const clip = (number: number) => ({ number, clip: { id: `clip-${number}`, seconds: number, peaks: [], savedPath: null } })
+    const show = (numbers: number[], from = initialEngineState) =>
+      numbers.reduce((state, number) => engineReducer(state, { type: 'clip', clip: clip(number) }), from)
+    expect(show([5, 7, 6]).clip).toEqual(clip(7).clip)
+
+    // Read before any clip was grabbed.
+    const none = { ...sampleSnapshot(), clip: { number: 6, clip: null } }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot: none }).clip).toEqual(clip(7).clip)
+    const older = { ...sampleSnapshot(), clip: clip(6) }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot: older }).clip).toEqual(clip(7).clip)
+    const newer = { ...sampleSnapshot(), clip: clip(8) }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot: newer }).clip).toEqual(clip(8).clip)
+  })
+
+  it('never lets an older device list replace a newer one', () => {
+    const devices = (number: number) => ({
+      number,
+      devices: [{ id: `d${number}`, name: `Device ${number}`, direction: 'output' as const, isDefault: true, virtualCable: null }],
+    })
+    const show = (numbers: number[], from = initialEngineState) =>
+      numbers.reduce((state, number) => engineReducer(state, { type: 'devices', devices: devices(number) }), from)
+    expect(show([5, 7, 6]).devices).toEqual(devices(7).devices)
+
+    const older = { ...sampleSnapshot(), devices: devices(6) }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot: older }).devices).toEqual(devices(7).devices)
+    const newer = { ...sampleSnapshot(), devices: devices(8) }
+    expect(engineReducer(show([7]), { type: 'snapshot', snapshot: newer }).devices).toEqual(devices(8).devices)
+  })
+
   it('handles every event action immutably', () => {
     const loaded = engineReducer(initialEngineState, { type: 'snapshot', snapshot: sampleSnapshot() })
     const actions = [
       { type: 'status' as const, status: { number: 2, kind: 'stopped' as const, reason: 'Paused' } },
       { type: 'settings' as const, settings: { ...DEFAULT_SETTINGS, theme: 'dark' as const, number: 5 } },
-      { type: 'devices' as const, devices: [{ id: 'd', name: 'D', direction: 'output' as const, isDefault: true, virtualCable: null }] },
-      { type: 'clip' as const, clip: { id: 'c', seconds: 2, peaks: [0.1], savedPath: null } },
+      { type: 'devices' as const, devices: { number: 10, devices: [{ id: 'd', name: 'D', direction: 'output' as const, isDefault: true, virtualCable: null }] } },
+      { type: 'clip' as const, clip: { number: 9, clip: { id: 'c', seconds: 2, peaks: [0.1], savedPath: null } } },
       { type: 'pads' as const, pads: { number: 6, pads: makeEmptyPads() } },
       { type: 'playback' as const, playback: { number: 7, sending: true, previewing: false, saveArmed: false } },
-      { type: 'talk' as const, talk: { micOpen: false, holding: ['v'], blocked: null } },
+      { type: 'talk' as const, talk: { number: 8, micOpen: false, holding: ['v'], blocked: null } },
       { type: 'error' as const, id: 1, message: 'Nope' },
     ]
     let state = loaded
