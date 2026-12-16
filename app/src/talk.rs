@@ -168,6 +168,10 @@ impl TalkController {
     /// Only a key that Windows did show as down counts: another program can keep one to itself. And
     /// not one Ringpad presses for the game too: its own release looks like the person's. While the
     /// keyboard is elsewhere neither matters: nobody talks with a key then.
+    ///
+    /// A key Ringpad presses too says nothing while an administrator's window is in front: Windows
+    /// drops Ringpad's release until that window goes, and shows Ringpad neither the person's
+    /// release nor a new press. A mic left open is the worse mistake, so that ends push-to-talk.
     fn notice_lost_release(&mut self) {
         if !self.talk.key_down() {
             return;
@@ -179,7 +183,7 @@ impl TalkController {
             true
         } else if self.output.recently_sent(key) {
             self.seen_down = false;
-            false
+            self.output.guarded()
         } else {
             match self.output.is_down(key) {
                 Some(true) => {
@@ -315,6 +319,8 @@ pub(crate) mod test_support {
         pub(crate) down: Vec<String>,
         /// The PC is locked.
         pub(crate) away: bool,
+        /// An administrator's window is in front: Windows drops what Ringpad presses or lets go.
+        pub(crate) guarded: bool,
         pub(crate) fail: Option<String>,
     }
 
@@ -337,7 +343,10 @@ pub(crate) mod test_support {
 
         fn release_all(&mut self) {
             if let Ok(mut state) = self.0.lock() {
-                state.held.clear();
+                // As the real one does: the keys stay held until that window goes.
+                if !state.guarded {
+                    state.held.clear();
+                }
             }
         }
 
@@ -361,6 +370,10 @@ pub(crate) mod test_support {
 
         fn away(&self) -> bool {
             self.0.lock().is_ok_and(|state| state.away)
+        }
+
+        fn guarded(&self) -> bool {
+            self.0.lock().is_ok_and(|state| state.guarded)
         }
     }
 }
@@ -672,6 +685,45 @@ mod tests {
         drop(unlocked);
         assert_eq!(talk.tick(60.0, false), None, "nobody pressed anything");
         assert!(talk.on_talk_key(true).expect("the next press").mic_open);
+    }
+
+    /// The same key again, let go while an administrator's window is in front: Ringpad sees no
+    /// release, and the key stays down for as long as Ringpad holds it.
+    #[test]
+    fn an_administrators_window_ends_push_to_talk_when_ringpad_holds_the_same_key() {
+        let mut settings = talks_with_f11(MicModeSetting::PushToTalk);
+        settings.press_talk_keys = PressTalkKeysSetting::ClipsAndMic;
+        settings.game_talk_keys = vec!["f11".to_string()];
+        let (mut talk, fake, _dir) = controller(settings);
+        talk.before_clip(1.0);
+        fake.lock().expect("fake").down = vec!["f11".to_string()];
+        talk.on_talk_key(true).expect("opens");
+        talk.tick(9.0, false);
+        assert_eq!(talk.snapshot().holding, ["f11"], "for the open mic");
+
+        fake.lock().expect("fake").guarded = true;
+        let guarded = talk.tick(9.1, false).expect("closes");
+        assert!(!guarded.mic_open);
+        assert_eq!(guarded.holding, ["f11"], "Windows drops it for now");
+        assert_eq!(talk.tick(9.2, false), None, "once");
+        let mut gone = fake.lock().expect("fake");
+        (gone.guarded, gone.down) = (false, Vec::new());
+        drop(gone);
+        assert!(talk.tick(9.3, false).expect("lets go").holding.is_empty());
+        assert!(talk.on_talk_key(true).expect("the next press").mic_open);
+    }
+
+    /// Windows still shows the key itself, so push-to-talk ends when the person lets go.
+    #[test]
+    fn an_administrators_window_leaves_push_to_talk_on_while_the_key_is_down() {
+        let (mut talk, fake, _dir) = controller(talks_with_f11(MicModeSetting::PushToTalk));
+        talk.on_talk_key(true).expect("opens");
+        let mut guarded = fake.lock().expect("fake");
+        (guarded.guarded, guarded.down) = (true, vec!["f11".to_string()]);
+        drop(guarded);
+        assert_eq!(talk.tick(1.0, false), None, "held");
+        fake.lock().expect("fake").down.clear();
+        assert!(!talk.tick(1.1, false).expect("let go").mic_open);
     }
 
     #[test]
