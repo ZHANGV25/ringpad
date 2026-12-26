@@ -43,7 +43,7 @@ jobs:
       - run: npm run typecheck --workspace ui
       - run: npm run coverage --workspace ui
       - run: npm run build --workspace ui
-      # End-to-end against the fake engine, light and dark (ui/playwright.config.ts starts Vite).
+      # End-to-end against the fake engine, light and dark (ui/playwright.config.ts builds and serves the app).
       - run: npx playwright install --with-deps chromium
         working-directory: ui
       - run: npm run e2e --workspace ui

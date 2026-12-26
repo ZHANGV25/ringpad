@@ -11,7 +11,8 @@ test.describe('the test harness', () => {
 
   test('a load the dev server cut short is loaded again, and its errors are not the app’s', async ({ page }) => {
     let refusals = 0
-    await page.route(/\/src\/App\.tsx/, async (route) => {
+    // The app's code: the bundle, or one of its modules on a dev server.
+    await page.route(/\/(assets\/index-[^/]+\.js|src\/App\.tsx)/, async (route) => {
       if (refusals === 0) {
         refusals += 1
         await route.abort('connectionrefused')

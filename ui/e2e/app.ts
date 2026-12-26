@@ -1,6 +1,6 @@
 import type { Locator, Page, Request } from '@playwright/test'
 import { REFUSED, expect } from './fixtures'
-import { pressKey, updateEngineSettings } from './fake'
+import { endPreview, pressKey, updateEngineSettings } from './fake'
 
 /** How many times openApp loads the app before it gives up on the dev server. */
 const MAX_LOADS = 3
@@ -41,6 +41,11 @@ async function loadWasRefused(page: Page, url: string): Promise<boolean> {
 /** Opens Ringpad as a returning user does: setup is already done, so it lands on the main window. */
 export async function openMainWindow(page: Page): Promise<void> {
   await openApp(page)
+  await finishSetup(page)
+}
+
+/** Lands on the main window, from the title screen. */
+export async function finishSetup(page: Page): Promise<void> {
   await updateEngineSettings(page, { firstRunDone: true })
   await expect(mainWindow(page).clipCard).toBeVisible()
 }
@@ -77,11 +82,15 @@ export function mainWindow(page: Page): MainWindow {
   }
 }
 
-/** Clips with the Clip button and waits for the short preview every new clip plays to end. */
+/**
+ * Clips with the Clip button, and ends the short preview every new clip plays. That it also ends by
+ * itself is up to the Clip hotkey's test (mainWindow.spec.ts).
+ */
 export async function clipWithButton(page: Page): Promise<void> {
   const main = mainWindow(page)
   await main.clipButton.click()
   await expect(main.clipCard.getByRole('img', { name: 'Current clip waveform' })).toBeVisible()
+  await endPreview(page)
   await expect(main.preview).toBeVisible()
 }
 

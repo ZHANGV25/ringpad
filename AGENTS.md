@@ -37,7 +37,8 @@ React + TypeScript UI. MIT licensed. Windows 10/11 only.
   npm run e2e --workspace ui
   ```
 - `npm run e2e --workspace ui` runs Playwright (`ui/e2e`) against the fake engine in light and
-  dark, including an AA contrast check; it starts Vite itself. Run `npx playwright install chromium`
+  dark, including an AA contrast check. It builds a development bundle (`ui/dist-e2e`) and serves it
+  itself; a dev server already on :1420 is used instead, which is slower. Run `npx playwright install chromium`
   in `ui` once.
 - `npm test` runs the UI tests only. `tauri::generate_context!` needs the built UI at compile time,
   so run `npm run build --workspace ui` before clippy or cargo test on a fresh checkout.

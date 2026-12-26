@@ -433,6 +433,14 @@ export class FakeEngineApi implements EngineApi {
     this.recomputeTalk()
   }
 
+  /** The preview a new clip plays is over, without waiting for it. */
+  simulatePreviewEnd(): void {
+    if (this.previewTimer !== null) window.clearTimeout(this.previewTimer)
+    this.previewTimer = null
+    this.playback = { ...this.playback, previewing: false }
+    this.emit('playback', this.shownPlayback())
+  }
+
   emitError(message: string): void {
     this.emit('error', { message })
   }

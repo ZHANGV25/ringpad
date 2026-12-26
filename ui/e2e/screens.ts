@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { expect } from './fixtures'
-import { clipWithButton, fillPads, mainWindow, openApp, openMainWindow, openPadSheet } from './app'
-import { updateEngineSettings } from './fake'
+import { clipWithButton, fillPads, finishSetup, mainWindow, openApp, openMainWindow, openPadSheet } from './app'
+import { saveNewClip, setMicUsers, updateEngineSettings } from './fake'
 
 /** One screen of the app, and how to get there from a fresh page. */
 export interface Screen {
@@ -23,9 +23,26 @@ export async function openSettingsTab(page: Page, tab: SettingsTab): Promise<voi
   await goToSettingsTab(page, tab)
 }
 
+/**
+ * Brings the slide between the main window and Settings (useView in App.tsx) to its end: until then
+ * the page takes no clicks. settings.spec.ts sits through it, both ways.
+ */
+async function endSlide(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const slide = document.activeViewTransition
+    await slide?.ready
+    document
+      .getAnimations()
+      .filter(({ effect }) => effect instanceof KeyframeEffect && effect.pseudoElement?.startsWith('::view-transition'))
+      .forEach((animation) => animation.finish())
+    await slide?.finished
+  })
+}
+
 /** From the main window, opens Settings on `tab`. */
 export async function goToSettingsTab(page: Page, tab: SettingsTab): Promise<void> {
   await page.getByRole('button', { name: 'Settings' }).click()
+  await endSlide(page)
   const tabButton = page.getByRole('tablist', { name: 'Settings sections' }).getByRole('tab', { name: tab })
   await tabButton.click()
   await expect(tabButton).toHaveAttribute('aria-selected', 'true')
@@ -63,7 +80,10 @@ export const SCREENS: readonly Screen[] = [
   {
     name: 'setup pick the mic, Discord hears it',
     open: async (page) => {
-      await startSetup(page)
+      await openApp(page)
+      // From the start: firstRun.spec.ts sees Discord pick Ringpad's mic while it waits.
+      await setMicUsers(page, [{ pid: 4242, exe: 'Discord.exe', name: 'Discord', mic: 'CABLE Output (VB-Audio Virtual Cable)', ringpad: true }])
+      await page.getByRole('button', { name: 'Start' }).click()
       await expect(page.getByRole('status').filter({ hasText: 'Discord can hear Ringpad' })).toBeVisible()
     },
   },
@@ -97,9 +117,11 @@ export const MORE_SCREENS: readonly Screen[] = [
   {
     name: 'main window, pad options sheet',
     open: async (page) => {
-      await openMainWindow(page)
-      await fillPads(page, 1)
-      // The clip card's panda celebrates a pad's new sound for 2 s, swinging its layers wide.
+      // The pad is filled before the main window shows: there the clip card's panda celebrates a
+      // pad's new sound for 2 s, swinging its layers wide.
+      await openApp(page)
+      await saveNewClip(page, 0)
+      await finishSetup(page)
       await expect(page.locator('.clip-panda')).not.toHaveAttribute('data-mood', 'celebrate')
       await openPadSheet(page, 0)
     },

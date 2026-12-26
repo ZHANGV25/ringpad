@@ -31,6 +31,20 @@ export async function releaseKey(page: Page, key: string): Promise<void> {
   await (await fakeEngine(page)).evaluate((fake, name) => fake.simulateKeyUp(name), key)
 }
 
+/** Ends the short preview a new clip plays, so a test does not sit through it. */
+export async function endPreview(page: Page): Promise<void> {
+  await (await fakeEngine(page)).evaluate((fake) => fake.simulatePreviewEnd())
+}
+
+/** Clips and puts the clip on a pad (zero-based) inside the engine, without the page. */
+export async function saveNewClip(page: Page, slot: number): Promise<void> {
+  await (await fakeEngine(page)).evaluate(async (fake, pad) => {
+    await fake.grabClip()
+    fake.simulatePreviewEnd()
+    await fake.saveClipToPad({ slot: pad })
+  }, slot)
+}
+
 export async function engineSettings(page: Page): Promise<Settings> {
   return (await fakeEngine(page)).evaluate(async (fake) => (await fake.getSnapshot()).settings)
 }

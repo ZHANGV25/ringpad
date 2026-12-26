@@ -27,6 +27,25 @@ describe('fake engine', () => {
     expect(await quiet.micUsers()).toEqual([])
   })
 
+  it('ends a new clip’s preview by itself, or at once when a test says so', async () => {
+    vi.useFakeTimers()
+    const api = createFakeApi({ startTimers: false })
+    const playback = vi.fn()
+    api.onPlayback(playback)
+    const previewing = () => (playback.mock.lastCall?.[0] as { previewing: boolean }).previewing
+    await api.grabClip()
+    expect(previewing()).toBe(true)
+    vi.advanceTimersByTime(450)
+    expect(previewing()).toBe(false)
+
+    await api.grabClip()
+    api.simulatePreviewEnd()
+    expect(previewing()).toBe(false)
+    const told = playback.mock.calls.length
+    vi.advanceTimersByTime(450)
+    expect(playback).toHaveBeenCalledTimes(told)
+  })
+
   it('refuses pad actions on empty pads and non-https links', async () => {
     const api = createFakeApi({ startTimers: false })
     await expect(api.playPad({ slot: 3 })).rejects.toThrow('Pad is empty')

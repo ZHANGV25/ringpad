@@ -1,6 +1,7 @@
 /target
 node_modules/
 ui/dist/
+ui/dist-e2e/
 app/gen/
 *.log
 .DS_Store
