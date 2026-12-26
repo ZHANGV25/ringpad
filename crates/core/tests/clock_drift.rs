@@ -197,3 +197,66 @@ fn a_skip_leaves_no_click_in_the_hum_of_a_room() {
     assert_eq!(fifo.len(), 1440 + BLOCK);
     assert!(step < 0.0002, "a step of {step}");
 }
+
+/// A device that is late less often than the first watch lasts must not cut the sound every time.
+#[test]
+fn a_device_that_is_late_every_eleven_minutes_soon_stops_cutting_the_sound() {
+    let mut fifo = SampleFifo::new(120, 30);
+    fifo.push(&[0.002; 90]);
+    let mut holes = Vec::new();
+    for _ in 0..10 {
+        let mut out = stream(&mut fifo, 11 * MINUTE, || 0.002);
+        out.extend(fifo.pull(60));
+        fifo.push(&[0.002; 60]);
+        holes.push(out.iter().filter(|&&sample| sample == 0.0).count());
+    }
+    assert!(holes[4..].iter().all(|&hole| hole == 0), "{holes:?}");
+}
+
+/// Loud sound for long enough that the buffer knows what is spare, in blocks of 10.
+const LOUD: usize = 2000;
+
+/// Sends `sent` through a buffer in which `waiting` samples wait, 10 at a time.
+fn through(waiting: usize, sent: &[f32]) -> Vec<f32> {
+    let mut fifo = SampleFifo::new(120, 30);
+    fifo.push(&sent[..waiting]);
+    let mut out = Vec::new();
+    for block in sent[waiting..].chunks(10) {
+        out.extend(fifo.pull(10));
+        fifo.push(block);
+    }
+    out
+}
+
+#[test]
+fn a_sound_that_begins_during_a_short_silence_keeps_its_start() {
+    for silence in 1..=60 {
+        let mut sent = vec![0.5; LOUD];
+        sent.extend(vec![0.0; silence]);
+        sent.extend((1..=300).map(|n| n as f32));
+        let out = through(90, &sent);
+        let word: Vec<f32> = out[LOUD..].iter().copied().filter(|&s| s != 0.0).collect();
+        let whole: Vec<f32> = (1..=word.len()).map(|n| n as f32).collect();
+        assert_eq!(word, whole, "after a silence of {silence} samples");
+        let skipped = LOUD + silence + word.len() != out.len();
+        assert_eq!(skipped, silence >= 30, "a silence of {silence} samples");
+    }
+}
+
+#[test]
+fn a_skip_of_a_few_samples_blends_the_sound_as_it_was() {
+    let room = room_noise(0.0018);
+    let mut sent = vec![0.5; LOUD];
+    sent.extend(&room[..100]);
+    // 3 more samples wait than the 30 it starts with and the 10 of a block.
+    let out = through(43, &sent);
+    for ahead in 0..40 {
+        let share = ((ahead + 1) as f32 / 8.0).min(1.0);
+        let wanted = room[ahead] + (room[ahead + 3] - room[ahead]) * share;
+        let got = out[LOUD + ahead];
+        assert!(
+            (got - wanted).abs() < 1e-7,
+            "sample {ahead}: {got}, not {wanted}"
+        );
+    }
+}

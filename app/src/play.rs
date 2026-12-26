@@ -109,6 +109,7 @@ mod tests {
     use ringpad_core::clip::clip_from_vec;
     use ringpad_core::engine::Engine;
     use std::sync::Arc;
+    use std::time::Instant;
 
     /// Pad 1 has a sound and Ringpad presses the game's talk key, on a key output that presses
     /// nothing. `None` for the engine means audio is stopped.
@@ -195,9 +196,10 @@ mod tests {
                 .expect("begin")
                 .expect("plays")
         };
+        let pressed = Instant::now();
         let (first, second) = (press(1), press(2));
         // The key went down for the first one, and the game needs all of the lead.
-        assert!(second.wait > Duration::ZERO && second.wait <= first.wait);
+        assert!(second.wait <= first.wait && second.wait + pressed.elapsed() >= first.wait);
         for begun in [second, first] {
             start(&state.runtime.session, begun.asked).expect("start");
             engine.render_virtual_mic(&mut [0.0; 480]);

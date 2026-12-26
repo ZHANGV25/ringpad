@@ -6,8 +6,8 @@ const QUIET: f32 = 0.01;
 /// How long the queue is watched before what never left it counts as spare, in maximum latencies:
 /// a second for 120 ms.
 const WATCH: usize = 8;
-/// The same once the queue has run out: five minutes for 120 ms. Such a device hands over its sound late
-/// now and then, and what waits covers the next time.
+/// The same once the queue has run out: five minutes for 120 ms, and twice as long after each time it runs
+/// out again. Such a device hands over its sound late now and then, and what waits covers the next time.
 const LATE_WATCH: usize = 2500;
 /// The sound before a skip fades into the sound after it over this part of the prime amount.
 const JOIN: usize = 4;
@@ -109,7 +109,7 @@ impl SampleFifo {
         if got < out.len() {
             out[got..].fill(0.0);
             self.starved = true;
-            self.watch = self.ring.len() * LATE_WATCH;
+            self.watch = (self.ring.len() * LATE_WATCH).max(self.watch.saturating_mul(2));
         } else {
             self.starved = false;
         }
