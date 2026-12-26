@@ -45,9 +45,22 @@ fn milliseconds(samples: usize) -> f64 {
     samples as f64 * 1000.0 / f64::from(ENGINE_RATE)
 }
 
-/// The first sample that is a sound and not the noise of a quiet room.
+/// The first sample that is a sound and not the noise of a room.
 fn heard(out: &[f32]) -> Option<usize> {
-    out.iter().position(|sample| sample.abs() > 0.01)
+    out.iter().position(|sample| sample.abs() > 0.1)
+}
+
+/// A second of the noise a mic picks up in a room, at `rms`: random, with a normal spread.
+fn room_noise(rms: f32) -> Vec<f32> {
+    let mut state = 1_u64;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 40) as f32 / (1_u32 << 24) as f32
+    };
+    let mut normal = || (0..12).map(|_| random()).sum::<f32>() - 6.0;
+    (0..ENGINE_RATE).map(|_| normal() * rms).collect()
 }
 
 /// How long after the cable a pad is heard in the headphones.
@@ -87,16 +100,16 @@ fn a_pad_is_heard_as_soon_after_an_hour_as_at_the_start() {
 }
 
 #[test]
-fn the_voice_goes_out_as_soon_after_an_hour_as_at_the_start() {
+fn the_voice_goes_out_as_soon_after_an_hour_in_a_noisy_room() {
     let (mut engine, _session) = engine();
     let mut cable = Clock::new(SLOW);
     let mut out = vec![0.0; BLOCK];
-    // A quiet room between the words.
-    let room: Vec<f32> = (0..BLOCK).map(|i| [0.002, -0.002][i % 2]).collect();
+    // -55 dB between the words.
+    let room = room_noise(0.0018);
     let mut delays = Vec::new();
     for _ in 0..4 {
-        for _ in 0..60 * BLOCKS_A_SECOND {
-            engine.on_mic(&room);
+        for block in room.chunks(BLOCK).cycle().take(60 * BLOCKS_A_SECOND) {
+            engine.on_mic(block);
             let frames = cable.frames();
             engine.render_virtual_mic(&mut out[..frames]);
         }
@@ -113,6 +126,9 @@ fn the_voice_goes_out_as_soon_after_an_hour_as_at_the_start() {
     }
     assert!(delays.iter().all(|&ms| ms < FINE_MS), "{delays:?} ms");
 }
+
+/// Turns of 10 samples in a minute, when the limit of 120 samples is 120 ms.
+const MINUTE: usize = 6000;
 
 /// Pulls and pushes 10 samples a turn, `turns` times, and returns what came out.
 fn stream(fifo: &mut SampleFifo, turns: usize, mut sound: impl FnMut() -> f32) -> Vec<f32> {
@@ -134,23 +150,50 @@ fn a_backlog_waits_for_silence_and_no_sound_is_left_out() {
         count
     };
     fifo.push(&(0..100).map(|_| counting()).collect::<Vec<_>>());
-    let out = stream(&mut fifo, 1000, counting);
+    let out = stream(&mut fifo, 2 * MINUTE, counting);
     assert!(out.windows(2).all(|pair| pair[1] == pair[0] + 1.0));
     assert_eq!(fifo.len(), 100);
 
-    stream(&mut fifo, 1000, || 0.0);
+    stream(&mut fifo, 2 * MINUTE, || 0.0);
     assert!(fifo.len() <= 40, "{} wait", fifo.len());
 }
-
 #[test]
-fn samples_a_late_device_needs_now_and_then_are_kept() {
+fn a_device_that_is_late_now_and_then_cuts_the_sound_only_once() {
     let mut fifo = SampleFifo::new(120, 30);
-    fifo.push(&[0.0; 90]);
-    for _ in 0..100 {
-        // Nine blocks on time, then one that comes 60 samples late.
-        stream(&mut fifo, 9, || 0.0);
-        let _ = fifo.pull(60);
-        fifo.push(&[0.0; 60]);
+    fifo.push(&[0.002; 90]);
+    let mut holes = Vec::new();
+    for _ in 0..10 {
+        // Half a minute on time, then a block that comes 60 samples late.
+        let mut out = stream(&mut fifo, MINUTE / 2, || 0.002);
+        out.extend(fifo.pull(60));
+        fifo.push(&[0.002; 60]);
+        holes.push(out.iter().filter(|&&sample| sample == 0.0).count());
     }
-    assert_eq!(fifo.len(), 90);
+    assert!(holes[1..].iter().all(|&hole| hole == 0), "{holes:?}");
+}
+#[test]
+fn a_skip_leaves_no_click_in_the_hum_of_a_room() {
+    let mut fifo = SampleFifo::from_seconds(ENGINE_RATE, 0.12, FIFO_PRIME_SECONDS);
+    let turn = std::f32::consts::TAU * 50.0 / ENGINE_RATE as f32;
+    let mut angle = 0.0_f32;
+    let mut hum = |count: usize| -> Vec<f32> {
+        let next = |_| {
+            angle = (angle + turn) % std::f32::consts::TAU;
+            0.009 * angle.sin()
+        };
+        (0..count).map(next).collect()
+    };
+    // Three quarters of a wave too many wait: a bare cut would jump from 0 to the full level.
+    fifo.push(&hum(1440 + BLOCK + 720));
+    let mut last = 0.0;
+    let mut step: f32 = 0.0;
+    for _ in 0..61 * BLOCKS_A_SECOND {
+        for sample in fifo.pull(BLOCK) {
+            step = step.max((sample - last).abs());
+            last = sample;
+        }
+        fifo.push(&hum(BLOCK));
+    }
+    assert_eq!(fifo.len(), 1440 + BLOCK);
+    assert!(step < 0.0002, "a step of {step}");
 }
