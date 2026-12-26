@@ -20,6 +20,9 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // Creates jsdom, which takes about a second, once per worker and not once per file. Files are
+    // still isolated from each other.
+    pool: 'vmThreads',
     // Unit tests live next to the code; e2e/ holds the Playwright suite (playwright.config.ts).
     include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['src/test/setup.ts'],
