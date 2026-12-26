@@ -40,4 +40,14 @@ test.describe('settings', () => {
     await expect(mainWindow(page).clipCard).toBeVisible()
     await expect(tabs(page)).toHaveCount(0)
   })
+
+  test('the page takes clicks again after it slides to Settings and back', async ({ page }) => {
+    await openMainWindow(page)
+    await page.getByRole('button', { name: 'Settings' }).click()
+    await tabs(page).getByRole('tab', { name: 'Keys' }).click()
+    await expect(TAB_CONTENT.Keys(page)).toBeVisible()
+    await page.getByRole('button', { name: 'Back' }).click()
+    await mainWindow(page).clipButton.click()
+    await expect(mainWindow(page).preview).toBeVisible()
+  })
 })

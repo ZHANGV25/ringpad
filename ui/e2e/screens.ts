@@ -25,7 +25,7 @@ export async function openSettingsTab(page: Page, tab: SettingsTab): Promise<voi
 
 /**
  * Brings the slide between the main window and Settings (useView in App.tsx) to its end: until then
- * the page takes no clicks. settings.spec.ts sits through it, both ways.
+ * the page takes no clicks. A test in settings.spec.ts sits through it, both ways.
  */
 async function endSlide(page: Page): Promise<void> {
   await page.evaluate(async () => {
