@@ -163,8 +163,8 @@ fn a_device_that_is_late_now_and_then_cuts_the_sound_only_once() {
     fifo.push(&[0.002; 90]);
     let mut holes = Vec::new();
     for _ in 0..10 {
-        // Half a minute on time, then a block that comes 60 samples late.
-        let mut out = stream(&mut fifo, MINUTE / 2, || 0.002);
+        // Two minutes on time, then a block that comes 60 samples late.
+        let mut out = stream(&mut fifo, 2 * MINUTE, || 0.002);
         out.extend(fifo.pull(60));
         fifo.push(&[0.002; 60]);
         holes.push(out.iter().filter(|&&sample| sample == 0.0).count());
