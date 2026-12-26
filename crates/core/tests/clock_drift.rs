@@ -1,0 +1,156 @@
+//! Two devices never run at exactly the same speed: 40 millionths apart is common, 2 samples a
+//! second. What piles up between them must not turn into delay.
+
+mod common;
+
+use common::{clip, BLOCK, ENGINE_RATE};
+use ringpad_core::actions::{play_pad, Session};
+use ringpad_core::engine::{Engine, EngineConfig, FIFO_PRIME_SECONDS};
+use ringpad_core::fifo::SampleFifo;
+
+/// The slower device runs a thousandth slow, so a minute here is 25 minutes of real use.
+const SLOW: f64 = 0.999;
+const BLOCKS_A_SECOND: usize = ENGINE_RATE as usize / BLOCK;
+/// What the buffer waits for before it starts, and a block of each device.
+const FINE_MS: f64 = FIFO_PRIME_SECONDS as f64 * 1000.0 + 20.0;
+
+fn engine() -> (Engine, Session) {
+    let mut config = EngineConfig::new(ENGINE_RATE, ENGINE_RATE, Some(ENGINE_RATE), ENGINE_RATE);
+    config.ducking = false;
+    config.send_volume = 1.0;
+    let (engine, handle) = Engine::new(config);
+    (engine, Session::new(handle))
+}
+
+/// Says how many frames a device that runs at `speed` takes or gives each block.
+struct Clock {
+    speed: f64,
+    due: f64,
+}
+
+impl Clock {
+    fn new(speed: f64) -> Self {
+        Self { speed, due: 0.0 }
+    }
+
+    fn frames(&mut self) -> usize {
+        self.due += BLOCK as f64 * self.speed;
+        let frames = self.due as usize;
+        self.due -= frames as f64;
+        frames
+    }
+}
+
+fn milliseconds(samples: usize) -> f64 {
+    samples as f64 * 1000.0 / f64::from(ENGINE_RATE)
+}
+
+/// The first sample that is a sound and not the noise of a quiet room.
+fn heard(out: &[f32]) -> Option<usize> {
+    out.iter().position(|sample| sample.abs() > 0.01)
+}
+
+/// How long after the cable a pad is heard in the headphones.
+fn pad_delay(engine: &mut Engine, session: &mut Session, headphones: &mut Clock) -> f64 {
+    let mut out = vec![0.0; BLOCK];
+    play_pad(session, 1).expect("play");
+    let mut before = 0;
+    for _ in 0..BLOCKS_A_SECOND {
+        engine.render_virtual_mic(&mut out);
+        let frames = headphones.frames();
+        engine.render_headphones(&mut out[..frames]);
+        if let Some(at) = heard(&out[..frames]) {
+            return milliseconds(before + at);
+        }
+        before += frames;
+    }
+    panic!("the pad was not heard");
+}
+
+#[test]
+fn a_pad_is_heard_as_soon_after_an_hour_as_at_the_start() {
+    let (mut engine, mut session) = engine();
+    let sound = clip(&[0.5; BLOCK]);
+    session.pads.store(1, sound, "pad").expect("store");
+    let mut headphones = Clock::new(SLOW);
+    let mut out = vec![0.0; BLOCK];
+    let mut delays = Vec::new();
+    for _ in 0..4 {
+        for _ in 0..60 * BLOCKS_A_SECOND {
+            engine.render_virtual_mic(&mut out);
+            let frames = headphones.frames();
+            engine.render_headphones(&mut out[..frames]);
+        }
+        delays.push(pad_delay(&mut engine, &mut session, &mut headphones));
+    }
+    assert!(delays.iter().all(|&ms| ms < FINE_MS), "{delays:?} ms");
+}
+
+#[test]
+fn the_voice_goes_out_as_soon_after_an_hour_as_at_the_start() {
+    let (mut engine, _session) = engine();
+    let mut cable = Clock::new(SLOW);
+    let mut out = vec![0.0; BLOCK];
+    // A quiet room between the words.
+    let room: Vec<f32> = (0..BLOCK).map(|i| [0.002, -0.002][i % 2]).collect();
+    let mut delays = Vec::new();
+    for _ in 0..4 {
+        for _ in 0..60 * BLOCKS_A_SECOND {
+            engine.on_mic(&room);
+            let frames = cable.frames();
+            engine.render_virtual_mic(&mut out[..frames]);
+        }
+        let mut before = 0;
+        let word = (0..BLOCKS_A_SECOND).find_map(|_| {
+            engine.on_mic(&[0.5; BLOCK]);
+            let frames = cable.frames();
+            engine.render_virtual_mic(&mut out[..frames]);
+            let at = heard(&out[..frames]).map(|at| milliseconds(before + at));
+            before += frames;
+            at
+        });
+        delays.push(word.expect("heard"));
+    }
+    assert!(delays.iter().all(|&ms| ms < FINE_MS), "{delays:?} ms");
+}
+
+/// Pulls and pushes 10 samples a turn, `turns` times, and returns what came out.
+fn stream(fifo: &mut SampleFifo, turns: usize, mut sound: impl FnMut() -> f32) -> Vec<f32> {
+    let mut out = Vec::new();
+    for _ in 0..turns {
+        out.extend(fifo.pull(10));
+        let block: Vec<f32> = (0..10).map(|_| sound()).collect();
+        fifo.push(&block);
+    }
+    out
+}
+
+#[test]
+fn a_backlog_waits_for_silence_and_no_sound_is_left_out() {
+    let mut fifo = SampleFifo::new(120, 30);
+    let mut count = 0.0;
+    let mut counting = || {
+        count += 1.0;
+        count
+    };
+    fifo.push(&(0..100).map(|_| counting()).collect::<Vec<_>>());
+    let out = stream(&mut fifo, 1000, counting);
+    assert!(out.windows(2).all(|pair| pair[1] == pair[0] + 1.0));
+    assert_eq!(fifo.len(), 100);
+
+    stream(&mut fifo, 1000, || 0.0);
+    assert!(fifo.len() <= 40, "{} wait", fifo.len());
+}
+
+#[test]
+fn samples_a_late_device_needs_now_and_then_are_kept() {
+    let mut fifo = SampleFifo::new(120, 30);
+    fifo.push(&[0.0; 90]);
+    for _ in 0..100 {
+        // Nine blocks on time, then one that comes 60 samples late.
+        stream(&mut fifo, 9, || 0.0);
+        let _ = fifo.pull(60);
+        fifo.push(&[0.0; 60]);
+    }
+    assert_eq!(fifo.len(), 90);
+}

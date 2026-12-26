@@ -1,9 +1,17 @@
 //! Jitter FIFO between device clocks.
 
+/// Below this (-50 dB) leaving samples out is not heard.
+const QUIET: f32 = 0.003;
+/// How long the queue is watched before what never left it counts as spare, in maximum latencies.
+const WATCH: usize = 8;
+
 /// Jitter buffer that primes before playback and reprimes after underrun.
 ///
 /// `SampleFifo` is a single-threaded audio-thread ring. It is preallocated and
 /// drops the oldest samples when queued audio exceeds the maximum latency.
+///
+/// When the pushing device runs faster than the pulling one, samples pile up, a few a second.
+/// Those that are never needed are skipped in the next silence, so they do not become delay.
 pub struct SampleFifo {
     ring: Vec<f32>,
     read: usize,
@@ -11,6 +19,11 @@ pub struct SampleFifo {
     len: usize,
     prime_samples: usize,
     starved: bool,
+    /// The fewest samples left after a pull since the watch began, and the samples pulled since.
+    lowest: usize,
+    watched: usize,
+    /// Samples to skip in the next silence.
+    spare: usize,
 }
 
 impl SampleFifo {
@@ -25,6 +38,9 @@ impl SampleFifo {
             len: 0,
             prime_samples,
             starved: true,
+            lowest: usize::MAX,
+            watched: 0,
+            spare: 0,
         }
     }
 
@@ -77,7 +93,9 @@ impl SampleFifo {
             out.fill(0.0);
             return;
         }
+        self.skip_spare();
         let got = self.pop_into(out);
+        self.watch(got);
         if got < out.len() {
             out[got..].fill(0.0);
             self.starved = true;
@@ -92,6 +110,29 @@ impl SampleFifo {
         let mut out = vec![0.0; n];
         self.pull_into(&mut out);
         out
+    }
+
+    /// Notes how many samples stayed behind. More than the prime amount, all the time, is spare.
+    fn watch(&mut self, pulled: usize) {
+        self.lowest = self.lowest.min(self.len);
+        self.watched += pulled;
+        if self.watched >= self.ring.len() * WATCH {
+            self.spare = self.lowest.saturating_sub(self.prime_samples);
+            self.lowest = usize::MAX;
+            self.watched = 0;
+        }
+    }
+
+    /// Skips the spare samples if the next prime amount is silent.
+    fn skip_spare(&mut self) {
+        let spare = self.spare.min(self.len.saturating_sub(self.prime_samples));
+        let skip = spare.min(self.prime_samples);
+        let silent = |ahead: usize| self.ring[(self.read + ahead) % self.ring.len()].abs() < QUIET;
+        if skip > 0 && (0..self.prime_samples).all(silent) {
+            self.read = (self.read + skip) % self.ring.len();
+            self.len -= skip;
+            self.spare -= skip;
+        }
     }
 
     fn push_one(&mut self, sample: f32) {
